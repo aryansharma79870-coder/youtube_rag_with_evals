@@ -23,6 +23,19 @@ def add_rag_args(p: argparse.ArgumentParser):
                    choices=["dense", "bm25", "hybrid", "hybrid_rerank", "mmr"],
                    help="dense = old baseline; hybrid = dense+BM25 RRF; hybrid_rerank adds a cross-encoder")
     p.add_argument("--rerank-model", default="cross-encoder/ms-marco-MiniLM-L-6-v2")
+    p.add_argument("--no-adaptive-context", action="store_true",
+                   help="always fill k parents instead of keeping only score-close parents "
+                        "(adaptive selection is on by default when parent expansion + rerank are active)")
+    p.add_argument("--adaptive-margin", type=float, default=5.0,
+                   help="keep parents whose best local-window rerank score is within this margin of the top parent")
+    p.add_argument("--adaptive-parent-pool", type=int, default=12,
+                   help="maximum unique parents scored by local windows per query")
+    p.add_argument("--adaptive-candidates", type=int, default=0,
+                   help="child chunks reranked before parent selection; 0 = max(4*k, 12)")
+    p.add_argument("--parent-window-chars", type=int, default=700,
+                   help="window size used to score each parent locally")
+    p.add_argument("--parent-window-stride", type=int, default=350,
+                   help="stride between scoring windows inside a parent")
     p.add_argument("--mmr", action="store_true", help="use MMR diversification for dense candidates")
     p.add_argument("--agentic", action="store_true",
                    help="enable query rewrite + CRAG chunk grading + Self-RAG groundedness verification")
@@ -68,6 +81,12 @@ def build_rag(args, embeddings=None, llm=None):
         max_seconds=args.max_seconds,
         use_parent_child=not getattr(args, "no_parent_child", False),
         mmr=getattr(args, "mmr", False),
+        adaptive_context=not getattr(args, "no_adaptive_context", False),
+        adaptive_margin=getattr(args, "adaptive_margin", 5.0),
+        adaptive_parent_pool=getattr(args, "adaptive_parent_pool", 12),
+        adaptive_candidates=getattr(args, "adaptive_candidates", 0),
+        parent_window_chars=getattr(args, "parent_window_chars", 700),
+        parent_window_stride=getattr(args, "parent_window_stride", 350),
         query_rewrite=agentic or getattr(args, "query_rewrite", False),
         crag_grade=agentic or getattr(args, "crag", False),
         self_rag_verify=agentic or getattr(args, "verify", False),

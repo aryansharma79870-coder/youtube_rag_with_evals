@@ -56,6 +56,14 @@ class RagConfig:
     max_seconds: float = 60.0
     use_parent_child: bool = True
     mmr: bool = False
+    # Adaptive parent selection: keep only score-close parents instead of always filling k.
+    # Applies only when expand_parents=True and rerank is actually active.
+    adaptive_context: bool = True
+    adaptive_margin: float = 5.0
+    adaptive_parent_pool: int = 12
+    adaptive_candidates: int = 0        # 0 -> max(4*k, 12) reranked child candidates
+    parent_window_chars: int = 700
+    parent_window_stride: int = 350
     # Agentic/extractive loops are opt-in: they add LLM calls, latency and cost.
     query_rewrite: bool = False
     crag_grade: bool = False
@@ -79,6 +87,16 @@ class RagConfig:
             )
         if self.request_timeout_s is not None and self.request_timeout_s < 0:
             raise ValueError("request_timeout_s must be >= 0 (0 disables the deadline)")
+        if self.adaptive_margin < 0:
+            raise ValueError("adaptive_margin must be >= 0")
+        if self.adaptive_parent_pool <= 0:
+            raise ValueError("adaptive_parent_pool must be > 0")
+        if self.adaptive_candidates < 0:
+            raise ValueError("adaptive_candidates must be >= 0 (0 = max(4*k, 12))")
+        if self.parent_window_chars <= 0:
+            raise ValueError("parent_window_chars must be > 0")
+        if not 0 < self.parent_window_stride <= self.parent_window_chars:
+            raise ValueError("parent_window_stride must be in (0, parent_window_chars]")
 
     def label(self) -> str:
         return f"{self.strategy}_cs{self.chunk_size}_k{self.k}_{self.retrieval_mode}_{self.prompt_version}"
@@ -185,7 +203,12 @@ class YouTubeRAG:
         self.retriever = HybridRetriever(self.vs, self.chunks, k=cfg.k, fetch_k=cfg.fetch_k,
                                          mode=cfg.retrieval_mode, parents=self.parents,
                                          expand_parents=cfg.expand_parents, reranker=reranker,
-                                         mmr=cfg.mmr)
+                                         mmr=cfg.mmr, adaptive_context=cfg.adaptive_context,
+                                         adaptive_margin=cfg.adaptive_margin,
+                                         adaptive_parent_pool=cfg.adaptive_parent_pool,
+                                         adaptive_candidates=cfg.adaptive_candidates,
+                                         parent_window_chars=cfg.parent_window_chars,
+                                         parent_window_stride=cfg.parent_window_stride)
         if cfg.strict_rerank:
             # Fail at construction, not silently at query time with hybrid-only results.
             if not self.retriever.reranker.ensure_loaded():

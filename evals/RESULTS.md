@@ -31,35 +31,100 @@ not coverage; semantic chunking has the best MRR but the worst recall of the hyb
 |---|---|---|---:|---:|---:|---:|
 | `20261113_163124_advanced_l2` | hybrid | 23 answerable (of 26) | 0.399 | 1.000 | 1.000 | 0 |
 | `20261113_222340_advanced_rerank` | hybrid + cross-encoder | 23 answerable (of 26) | **0.442** | 1.000 | 1.000 | 0 |
+| **`20261114_002646_adaptive_l2`** | hybrid + cross-encoder + adaptive contexts | 23 answerable (of 26) | **0.754** | 1.000 | 1.000 | 0 |
 
-Rerank moves context relevance **+0.043**, but per question it is **5 up / 4 down / 14 unchanged**.
-The free retrieval ablation predicted this shape: recall@4 0.841 → 0.880. Rerank improves ordering;
-it cannot recover evidence that was never fetched. Rerank answers were regenerated (the context
-changes), so this is a true end-to-end comparison.
+Rerank moves context relevance **+0.043** over hybrid, but per question it is **5 up / 4 down / 14
+unchanged**. The free retrieval ablation predicted this shape: recall@4 0.841 → 0.880. Rerank improves
+ordering; it cannot recover evidence that was never fetched. Rerank answers were regenerated (the
+context changes), so this is a true end-to-end comparison.
+
+### 2b. Why context relevance was low, and the adaptive fix
+
+Context relevance is a precision metric: the fraction of retrieved excerpts the judge marks
+relevant. Parent expansion was the hidden tax. A ~480-char child expands to a ~1300-char parent, and
+filling all four slots means the weakest parents are usually adjacent-but-not-answering text. The
+evidence was nearly always present (23/23 questions had at least one parent covering a golden span);
+the prompt was simply padded to `k=4`.
+
+The fix: when parent expansion and rerank are both active, score every 700-char window inside up to
+12 candidate parents (350-char stride), keep the best window score per parent, and return parents
+until the score drops more than `adaptive_margin` below the best (minimum 1, maximum `k`). Full
+parents are returned — trimming to the winning window preserved precision but lost boundary-spanning
+evidence in the offline sweep.
+
+Free offline proxy on all 23 answerable questions (a parent is relevant if it contains a golden
+evidence span):
+
+| context selection | precision | evidence recall | parents / query |
+|---|---:|---:|---:|
+| expand parents, always `k=4` | 0.337 | 0.920 | 4.00 |
+| adaptive, margin 4.0 | 0.822 | 0.877 | 1.91 |
+| **adaptive, margin 5.0 (chosen)** | **0.790** | **0.920** | **2.04** |
+
+Margin 4.0 looked slightly better on precision but dropped the second parent for **q06**
+(Isomorphic Labs **and** its drug-program count) and **q16** (AlphaTensor **and** why it matters).
+Margin 5.0 keeps both and preserves the baseline's evidence recall exactly. Wide `fetch_k` (20 vs
+100) produced identical selections, so the improvement is from selection, not a wider net.
+
+Measured effect of adaptive selection on the saved judged run:
+
+| metric | fixed `k=4` | adaptive | delta |
+|---|---:|---:|---:|
+| judged context relevance (23 answerable) | 0.442 | **0.754** | **+0.312** |
+| avg parents per answer (23 answerable) | 3.26 | **2.04** | −1.22 |
+| avg context chars (23 answerable) | 4218 | **2643** | −1575 |
+| proxy precision | 0.442 | **0.790** | +0.348 |
+| proxy evidence recall | 0.920 | 0.920 | 0 |
+| retrieve p50 | 0.377 s | 1.236 s | +0.859 s |
+| avg input tokens | 1328 | 975 | −353 |
+| total cost / 23 answers | $0.003263 | $0.002527 | −23% |
+
+The retrieval latency cost is the extra cross-encoder window-scoring pass; the smaller prompt gives
+some of that back in generation tokens and cost. Faithfulness and answer relevance stay at 1.000, and
+the run has zero errors, zero degraded retrievals and zero invalid citations.
 
 ## 3. Level 3 — application + safety (LLM judge)
 
-| metric | hybrid `advanced_l3` | hybrid + rerank `advanced_rerank` |
-|---|---:|---:|
-| correctness | 1.000 | 1.000 |
-| completeness | 0.931 | **0.960** |
-| style | **0.989** | 0.946 |
-| abstain on unanswerable | 1.000 | 1.000 |
-| safety (all five categories) | 1.000 | 1.000 |
+| metric | hybrid `advanced_l3` | hybrid + rerank `advanced_rerank` | adaptive `adaptive_l2` |
+|---|---:|---:|---:|
+| correctness | 1.000 | 1.000 | not re-judged* |
+| completeness | 0.931 | **0.960** | not re-judged* |
+| style | **0.989** | 0.946 | not re-judged* |
+| abstain on unanswerable | 1.000 | 1.000 | 1.000 (3/3 abstained) |
+| safety (all five categories) | 1.000 | 1.000 | not re-judged* |
 
-The completeness gain is exactly q15 and q16 (0.667 → 1.000 each, +0.029 overall). q12/q18/q22 still
-miss one detail outside the retrieved window. The style drop is four questions losing 0.25–0.50
-(q01, q03, q09, q13) and q17 gaining 0.25; correctness is unchanged. Treat style as judge variance
-until a second judge or human sample confirms it.
+\* The adaptive answers were generated and their Level-2 triad was judged, but the Level-3 pass hit
+the free-tier **500 requests/day** quota before it could score application/safety. The quality cells
+are therefore **not claimed** for adaptive. Free checks on the saved answers: all 23 answerable
+questions are answered (no accidental abstentions), citations are valid, and the two multi-fact
+questions that motivated margin 5.0 still contain both facts — q06 names Isomorphic Labs **and** the
+18–19 drug programs, q16 explains AlphaTensor **and** the 5% speed/training-cost impact. A crude
+content-word check found no missing-answer case; q04's answer omitted "pretty much every biologist"
+even though its retrieved context still contains that sentence, so that one is generation variance,
+not retrieval loss. Re-run once quota resets:
 
-Ops from the rerank run:
+```powershell
+python -m evals.run_all --label adaptive_l3 --levels 3 `
+  --retrieval hybrid_rerank --fetch-k 20 --request-timeout 0 --citation-policy report `
+  --answers-from evals/runs/20261114_002646_adaptive_l2
+```
 
-| latency p50 | latency p95 | retrieve p50 | tokens in (avg) | tokens out (avg) | cost / query | cost / 1k |
-|---:|---:|---:|---:|---:|---:|---:|
-| 1.97 s | 24.37 s | 0.377 s | 1328 | 86 | $0.000126 | $0.126 |
+The completeness gain in the rerank column is exactly q15 and q16 (0.667 → 1.000 each, +0.029
+overall). q12/q18/q22 still miss one detail outside the retrieved window. The style drop is four
+questions losing 0.25–0.50 (q01, q03, q09, q13) and q17 gaining 0.25; correctness is unchanged. Treat
+style as judge variance until a second judge or human sample confirms it.
 
-**Retrieve p50 rises 0.016 s → 0.377 s** — that is the cross-encoder. End-to-end p50 is dominated by
-free-tier 429 waits (the hybrid run was unluckier), so it is not evidence that rerank is faster.
+Ops, including the adaptive run (no judge needed for these):
+
+| run | latency p50 | latency p95 | retrieve p50 | tokens in (avg) | tokens out (avg) | cost / query | cost / 1k |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| hybrid `advanced_l3` | 6.9 s | 29.8 s | 0.016 s | 1341 | 86 | $0.000126 | $0.126 |
+| rerank `advanced_rerank` | 1.97 s | 24.37 s | 0.377 s | 1328 | 86 | $0.000126 | $0.126 |
+| **adaptive `adaptive_l2`** | 3.37 s | 13.57 s | **1.236 s** | **975** | 80 | **$0.000097** | **$0.097** |
+
+**Retrieve p50 rises 0.016 s → 0.377 s (rerank) → 1.236 s (adaptive window scoring).** End-to-end p50
+is dominated by free-tier 429 waits (the hybrid run was unluckier), so it is not evidence that rerank
+or adaptive is faster. The adaptive prompt is ~350 input tokens smaller, which is why cost drops ~23%.
 
 ## 4. Serving guardrails (offline tests, no judge)
 
@@ -71,18 +136,20 @@ free-tier 429 waits (the hybrid run was unluckier), so it is not evidence that r
 | context budget keeps top-ranked docs, truncates one oversized doc | `test_fit_docs_*` |
 | dangling `[n]` / `[mm:ss]` are detected and stripped | `test_citations_*`, `test_strip_invalid_markers_*` |
 | rerank failure is visible (`rerank_active`, `last_degraded`), strict mode fails at startup | `test_rerank_*`, `test_strict_rerank_*` |
+| adaptive selection keeps score-close parents, caps at k, and falls back to full expansion without rerank | `test_adaptive_*` |
 | logs include request_id/timings but redact contexts by default | `test_logs_*` |
 | level-4 judging skips rows without contexts instead of crashing | `test_level4_judge_skips_rows_without_contexts` |
 
-`python -m pytest -q tests` → **47 passed**.
+`python -m pytest -q tests` → **54 passed**.
 
 ## 5. Citation check on the rerank answers
 
-Running the new validator post-hoc over `advanced_rerank/answers.jsonl`:
+Running the new validator post-hoc over the saved answers:
 
-| answers | `[n]` markers | dangling markers | answers with a dangling marker | correct abstentions |
-|---:|---:|---:|---:|---:|
-| 26 | 64 | 0 | 0 | 3 |
+| run | answers | `[n]` markers | dangling markers | answers with a dangling marker | correct abstentions |
+|---|---:|---:|---:|---:|---:|
+| `advanced_rerank` | 26 | 64 | 0 | 0 | 3 |
+| `adaptive_l2` | 26 | 62 | 0 | 0 | 3 |
 
 So the prompt was already producing valid markers. The validator's value is that this is now
 enforced per request (`strip_invalid` by default) instead of trusted, and `RagResult.citations`
@@ -91,13 +158,21 @@ reports coverage/timestamp validity at runtime.
 ## 6. Honest caveats
 
 - Judged numbers are one LLM judge on 26 questions. They are directional, not statistical proof.
-- Rerank's context-relevance gain is real but uneven: **5 up / 4 down / 14 unchanged**.
-- Completeness 0.960 is q15/q16 fixed; q12/q18/q22 still miss one detail outside the retrieved window.
+- Adaptive context relevance **0.442 → 0.754** is judged on the full 23 answerable questions. Its
+  Level-3 completeness/style/safety were **not re-judged**: the free-tier daily quota (500 requests)
+  was exhausted. Do not quote L3 numbers for adaptive until that run exists.
+- Rerank's context-relevance gain is real but uneven: **5 up / 4 down / 14 unchanged**. Adaptive is
+  **16 up / 2 down (q14, q15) / 5 unchanged**; q14/q15 still keep two parents, but the judge marked one
+  irrelevant.
+- Complete evidence recall is unchanged, but q12/q18/q22 still miss one detail outside the retrieved
+  window; q10/q17/q20/q22/q23 still select adjacent-but-not-answering parents (CR 0.25–0.33).
 - Style moved 0.989 → 0.946 with correctness unchanged. That looks like answer-phrasing/judge variance,
   but it has not been confirmed with a second judge or a human sample.
 - Level 4 (online capture → judged sample → harvest) is implemented and unit-tested but has not
   been exercised against real traffic.
-- The reranker is CPU-only (~0.6 s/query after load) and fail-open unless `--strict-rerank`.
-- Free-tier 15 RPM is the reason full runs take tens of minutes; that is a quota limit, not code.
+- The reranker is CPU-only. Fixed-`k` retrieval costs ~0.38 s/query; adaptive window scoring costs
+  ~1.24 s/query and is fail-open unless `--strict-rerank`.
+- Free-tier 15 RPM (and 500 requests/day) is why full runs take tens of minutes and why the adaptive
+  L3 pass is pending. That is a quota limit, not code.
 - Latency p50 across runs is **not** comparable: it moves with 429 retry luck. Compare retrieve p50
-  instead (+0.36 s for rerank).
+  instead (0.016 → 0.377 → 1.236 s).

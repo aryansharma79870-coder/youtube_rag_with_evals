@@ -1,0 +1,51 @@
+{
+  "label": "adaptive_l2",
+  "timestamp": "2026-11-14T00:26:46",
+  "config": {
+    "chunk_size": 500,
+    "chunk_overlap": 100,
+    "k": 4,
+    "chunk_strategy": "time_window",
+    "parent_size": 1500,
+    "parent_child": true,
+    "retrieval": "hybrid_rerank",
+    "fetch_k": 20,
+    "adaptive_context": true,
+    "adaptive_margin": 5.0,
+    "adaptive_parent_pool": 12,
+    "adaptive_candidates": 0,
+    "parent_window_chars": 700,
+    "parent_window_stride": 350,
+    "mmr": false,
+    "agentic": false,
+    "query_rewrite": false,
+    "crag": false,
+    "verify": false,
+    "prompt": "v2",
+    "judge_model": "gemini-3.1-flash-lite",
+    "n_questions": 26,
+    "answers_source": null,
+    "request_timeout_s": 0.0,
+    "max_context_chars": 24000,
+    "max_output_tokens": 800,
+    "strict_rerank": false,
+    "citation_policy": "report",
+    "citation_tolerance_s": 5.0
+  },
+  "runtime": {
+    "answers": 26,
+    "rerank_requested": 26,
+    "rerank_active": 26,
+    "retrieval_degraded": 0,
+    "context_truncated": 0,
+    "avg_context_chars": 2836.6923076923076,
+    "answers_with_invalid_citations": 0,
+    "stripped_markers": 0
+  },
+  "errors": [],
+  "metrics": {
+    "l2.triad.context_relevance": 0.753623188405797,
+    "l2.triad.faithfulness": 1.0,
+    "l2.triad.answer_relevance": 1.0
+  }
+}

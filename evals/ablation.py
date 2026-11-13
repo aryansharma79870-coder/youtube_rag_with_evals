@@ -39,6 +39,12 @@ def _set_retriever(rag, args, mode: str):
         parents=rag.parents, expand_parents=not args.no_parent_child,
         reranker=CrossEncoderReranker(args.rerank_model) if rag.cfg.rerank else None,
         mmr=getattr(args, "mmr", False),
+        adaptive_context=not getattr(args, "no_adaptive_context", False),
+        adaptive_margin=getattr(args, "adaptive_margin", 5.0),
+        adaptive_parent_pool=getattr(args, "adaptive_parent_pool", 12),
+        adaptive_candidates=getattr(args, "adaptive_candidates", 0),
+        parent_window_chars=getattr(args, "parent_window_chars", 700),
+        parent_window_stride=getattr(args, "parent_window_stride", 350),
     )
 
 

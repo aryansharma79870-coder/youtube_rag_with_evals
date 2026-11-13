@@ -63,13 +63,15 @@ The root cause of both was the same: fixed 800-char chunks cut the evidence in h
 | `baseline_level2` — recursive 800/150, dense, k=4 | 4 | 0.375 | 1.000 | 0.875 |
 | `advanced_smoke_l2` — time_window 500/100, hybrid, k=4, v2 | 3 | 0.472 | 1.000 | 1.000 |
 | `advanced_l2` (full) — time_window 500/100, hybrid, k=4, v2 | 23 answerable (of 26) | 0.399 | 1.000 | 1.000 |
-| **`advanced_rerank` (full)** — same + cross-encoder rerank | **23 answerable** (of 26) | **0.442** | **1.000** | **1.000** |
+| `advanced_rerank` (full) — same + cross-encoder rerank | 23 answerable (of 26) | 0.442 | 1.000 | 1.000 |
+| **`adaptive_l2` (full)** — same + adaptive context selection, margin 5.0 | **23 answerable** (of 26) | **0.754** | **1.000** | **1.000** |
 | `smoke_l2_l3` — same config as `advanced_l2` | 3 | 0.472 | 1.000 | 1.000 |
 
 The full hybrid run is saved at `evals/runs/20261113_163124_advanced_l2`; the rerank run is
-`evals/runs/20261113_222340_advanced_rerank`. Both scored every answerable question with zero stage
-errors. The rerank answers were **regenerated** (rerank changes the context, so reusing hybrid answers
-would measure nothing).
+`evals/runs/20261113_222340_advanced_rerank`; the adaptive run is
+`evals/runs/20261114_002646_adaptive_l2`. All scored every answerable question with zero stage
+errors. Answers were **regenerated** for each retrieval change (changing retrieval changes the
+context, so reusing answers would measure nothing).
 
 Read these numbers honestly:
 
@@ -81,9 +83,15 @@ Read these numbers honestly:
 - **Rerank moves context relevance 0.399 → 0.442, but not uniformly:** 5 questions up, 4 down,
   14 unchanged. That is a real net gain, not a universal win. It matches the free ablation's
   recall@4 0.841 → 0.880: rerank improves ranking, it does not recover evidence that was never fetched.
-- **Context relevance is still the limiting metric.** At `k=4` the judge sees four parents, and
-  adjacent-but-not-answering text counts against the score. This is the number to move next (see
-  `NEXT_LEVEL.md`), not a reason to add more prompt words.
+- **Adaptive context selection moves context relevance 0.442 → 0.754.** It does this by shrinking the
+  average answer context from **3.26 parents / 4218 chars to 2.04 parents / 2643 chars**, while
+  keeping evidence recall at the fixed-`k` level (0.920 proxy). That is the structural fix: the metric
+  is precision, so stop padding every prompt to `k=4`. Per question it is **16 up / 2 down
+  (q14, q15) / 5 unchanged**. q14 and q15 both kept two parents, but the judge scored one of them as
+  irrelevant; q15 has four evidence spans spread across adjacent parents and still covers them all.
+- **The remaining low questions are honest misses, not padding:** q10 (0.33), q17 (0.33), q22 (0.33),
+  q20 (0.25) and q23 (0.25) still select one or more adjacent-but-not-answering parents. q22 deliberately
+  keeps an intro parent because dropping it also dropped the only evidence parent in the margin sweep.
 
 ### Level 3 — is the product shippable? (full 26-question runs)
 
@@ -111,14 +119,31 @@ Don't read the latency p50 as "rerank makes the system faster": **retrieve p50 r
 0.377 s**, which is the cross-encoder cost. End-to-end p50 is dominated by free-tier 429 waits, so it
 moves with quota luck, not with rerank. Cost is effectively unchanged because input tokens are similar.
 
+**Adaptive retrieval was not re-judged at Level 3.** Its answers were generated and its Level-2 triad
+was judged, but the free-tier 500-requests/day quota ran out before application/safety could be
+scored. So the L3 table above still describes the rerank run. Free checks on the adaptive answers:
+no answerable question abstained, all citations are valid, and both multi-fact questions still contain
+both facts — q06 names Isomorphic Labs **and** the 18–19 drug programs; q16 explains AlphaTensor
+**and** the 5% speed / training-cost impact. Re-run when quota resets:
+
+```powershell
+python -m evals.run_all --label adaptive_l3 --levels 3 `
+  --retrieval hybrid_rerank --fetch-k 20 --request-timeout 0 --citation-policy report `
+  --answers-from evals/runs/20261114_002646_adaptive_l2
+```
+
+Adaptive ops (measured, no judge): retrieve p50 **1.236 s**, answer latency p50 **3.37 s**, tokens in
+**975** (down from 1328), cost **$0.000097/query** (down ~23%).
+
 The earlier 3-question smoke (`smoke_l2_l3`) had passed L3 1.000 / 1.000 / 1.000, but its safety
 stage hit a transient Windows socket error (`WinError 10053`). The full runs above replace that gap:
 all five safety categories are at 1.000, including indirect prompt injection hidden inside retrieved
 content.
 
-A post-hoc pass of the new citation validator over the saved rerank answers found **64 markers, 0
-dangling `[n]`** across 26 answers (3 correct abstentions). The prompt was already well-behaved; the
-validator makes that a guarantee instead of an assumption.
+A post-hoc pass of the new citation validator over the saved answers found **64 markers / 0 dangling**
+in the rerank run and **62 markers / 0 dangling** in the adaptive run, across 26 answers each (3
+correct abstentions). The prompt was already well-behaved; the validator makes that a guarantee
+instead of an assumption.
 
 ---
 
@@ -160,6 +185,57 @@ RagConfig(
 Everything agentic is **opt-in**. That keeps offline tests fast and keeps the cost predictable.
 `--agentic` turns on rewrite + CRAG + verification; `--retrieval hybrid_rerank` turns on the
 cross-encoder.
+
+### Adaptive context selection (k is now a maximum, not a quota)
+
+Context relevance is a **precision** metric: the fraction of retrieved excerpts the judge marks
+relevant. Parent expansion was the hidden cost. A ~480-char child becomes a ~1300-char parent, and
+filling every `k=4` slot with parents means the weakest ones are usually adjacent-but-not-answering
+text. On the 23 answerable questions the old fixed-`k` context averaged **3.26 parents per answer,
+only 0.442 of which contained golden evidence** — roughly 1.8 irrelevant parents per answer. The
+evidence was almost always present, just buried in a larger bundle.
+
+With parent expansion + rerank active, the retriever now:
+
+1. reranks `max(4*k, 12)` child candidates,
+2. takes up to 12 unique parents,
+3. scores every 700-char window inside each parent (350-char stride) with the same cross-encoder,
+4. keeps the parent's best window score, and
+5. returns parents until the score drops more than `adaptive_margin` below the best one
+   (always at least one, never more than `k`).
+
+Full parents are still returned. Trimming each parent to its winning window looked better on
+precision but lost evidence that straddled a window boundary, so it was rejected.
+
+Free offline proxy (23 questions; a parent is "relevant" if it contains a golden evidence span):
+
+| context selection | precision | evidence recall | parents / query |
+|---|---:|---:|---:|
+| baseline: expand parents, always `k=4` | 0.337 | 0.920 | 4.0 |
+| **adaptive, margin 5.0** | **0.790** | **0.920** | **2.0** |
+
+The margin was swept 1–6. A tighter margin (4.0) reached 0.822 precision but dropped the second
+parent for the multi-fact questions q06 (Isomorphic Labs **and** drug-program count) and q16
+(AlphaTensor **and** why it matters). Margin 5.0 keeps both — recovery without losing a single
+evidence span versus the fixed-`k` baseline. `expand_parents=False` (the free Level-1 retrieval
+metric) is unchanged.
+
+Cost: window scoring adds a cross-encoder pass, so CPU retrieve p50 rises **0.38 s → 1.24 s**. The
+smaller prompt gives back ~350 input tokens per answer (avg 1328 → 975) and ~23% of generation cost.
+If retrieval latency matters more than context precision, `--no-adaptive-context` restores the old
+fixed-`k` behaviour.
+
+| knob | default | what it does |
+|---|---|---|
+| `adaptive_context` | `True` | enable score-margin parent selection (only when expansion + rerank are active) |
+| `adaptive_margin` | `5.0` | keep parents within this rerank-score distance of the best parent |
+| `adaptive_parent_pool` | `12` | maximum unique parents scored |
+| `adaptive_candidates` | `0` | child candidates reranked before selection; `0` = `max(4*k, 12)` |
+| `parent_window_chars` | `700` | local scoring window size |
+| `parent_window_stride` | `350` | stride between scoring windows |
+
+CLI equivalents: `--no-adaptive-context`, `--adaptive-margin`, `--adaptive-parent-pool`,
+`--adaptive-candidates`, `--parent-window-chars`, `--parent-window-stride`.
 
 ### Serving guardrails (added after the eval layer)
 

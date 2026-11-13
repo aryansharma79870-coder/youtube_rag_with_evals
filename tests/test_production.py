@@ -229,6 +229,8 @@ def rag():
 
 def test_ask_exposes_request_id_timings_citations_and_context_budget(rag):
     result = rag.ask("What is AlphaTensor?")
+    assert rag.retriever.adaptive_context and rag.retriever.adaptive_margin == 5.0
+    assert rag.retriever.parent_window_chars == 700 and rag.retriever.parent_window_stride == 350
     assert result.request_id and result.request_id != result.interaction_id
     assert set(result.timings) == {"rewrite_s", "retrieve_s", "grade_s",
                                    "generate_s", "verify_s", "total_s"}
@@ -297,3 +299,91 @@ def test_level4_judge_skips_rows_without_contexts(tmp_path, monkeypatch, capsys)
 
     assert "skipped" in capsys.readouterr().out
     assert L4.read_jsonl(L4.SCORES) == []
+
+
+# ---------------------------------------------------------------- adaptive contexts
+
+PARENT_TEXTS = {
+    "p0": "the answer is here: needle lives in this parent. " + "filler " * 120,
+    "p1": "context that is somewhat useful: near. " + "filler " * 120,
+    "p2": "unrelated intro chatter. " + "filler " * 120,
+    "p3": "more unrelated material. " + "filler " * 120,
+}
+PARENTS = {pid: Document(text, metadata={"parent_id": pid, "chunk_id": pid})
+           for pid, text in PARENT_TEXTS.items()}
+KIDS = [Document(f"child {pid}", metadata={"chunk_id": f"k{i}", "parent_id": pid})
+        for i, pid in enumerate(PARENTS)]
+KIDS_VS = StubVS(KIDS, [0, 1, 2, 3])
+
+
+class WindowScorer:
+    """Scores a doc by keywords in its text; acts as a deterministic cross-encoder."""
+    model_name, error, active = "window-scorer", None, True
+
+    def ensure_loaded(self):
+        return True
+
+    def rerank(self, query, docs, top_k):
+        for d in docs:
+            text = d.page_content
+            if "needle" in text:
+                score = 5.0
+            elif "near" in text:
+                score = 3.0
+            else:
+                score = 0.0
+            d.metadata["rerank_score"] = score
+        return sorted(docs, key=lambda d: -d.metadata["rerank_score"])[:top_k]
+
+
+def _adaptive_retriever(**kwargs):
+    return HybridRetriever(KIDS_VS, KIDS, k=4, fetch_k=10, mode="hybrid_rerank",
+                           parents=PARENTS, expand_parents=True,
+                           reranker=WindowScorer(), **kwargs)
+
+
+def test_adaptive_context_keeps_only_score_close_parents():
+    out = _adaptive_retriever(adaptive_margin=1.0).search("needle", k=4)
+    assert [d.metadata["parent_id"] for d in out] == ["p0"]
+    # Full parent is returned, not the winning 700-char window.
+    assert out[0].page_content == PARENT_TEXTS["p0"]
+
+
+def test_adaptive_context_keeps_a_second_close_parent_and_caps_at_k():
+    out = _adaptive_retriever(adaptive_margin=2.5).search("needle", k=2)
+    assert [d.metadata["parent_id"] for d in out] == ["p0", "p1"]
+
+
+def test_adaptive_context_ties_never_exceed_k():
+    out = _adaptive_retriever(adaptive_margin=99.0).search("needle", k=3)
+    assert len(out) == 3
+
+
+def test_adaptive_context_falls_back_to_full_expand_when_rerank_is_unavailable():
+    retriever = HybridRetriever(KIDS_VS, KIDS, k=4, fetch_k=10, mode="hybrid_rerank",
+                                parents=PARENTS, expand_parents=True,
+                                reranker=BrokenReranker(), adaptive_margin=0.1)
+    out = retriever.search("needle", k=4)
+    assert retriever.last_degraded and not retriever.rerank_active
+    assert len(out) == 4 and {d.metadata["parent_id"] for d in out} == set(PARENT_TEXTS)
+
+
+def test_free_child_retrieval_is_unchanged_by_adaptive_selection():
+    retriever = _adaptive_retriever(adaptive_margin=2.0)
+    out = retriever.search("needle", k=2, expand_parents=False)
+    assert [d.metadata["chunk_id"] for d in out] == ["k0", "k1"]
+
+
+def test_windows_overlap_and_collapse_whitespace():
+    assert HybridRetriever._windows("abcdefghij", 4, 2) == ["abcd", "cdef", "efgh", "ghij"]
+    assert HybridRetriever._windows("short", 700, 350) == ["short"]
+    assert HybridRetriever._windows("a\n\n b", 700, 350) == ["a b"]
+
+
+def test_adaptive_config_is_validated():
+    with pytest.raises(ValueError, match="parent_window_stride"):
+        RagConfig(video_url=URL, parent_window_chars=100, parent_window_stride=200)
+    with pytest.raises(ValueError, match="adaptive_margin"):
+        RagConfig(video_url=URL, adaptive_margin=-1)
+    with pytest.raises(ValueError, match="adaptive_margin"):
+        HybridRetriever(KIDS_VS, KIDS, adaptive_margin=-1)

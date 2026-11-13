@@ -145,9 +145,21 @@ class HybridRetriever:
                  mode: str = "hybrid", rrf_k: int = 60, dense_weight: float = 1.0,
                  bm25_weight: float = 1.0, parents: dict[str, Document] | None = None,
                  expand_parents: bool = False, reranker: CrossEncoderReranker | None = None,
-                 mmr: bool = False):
+                 mmr: bool = False, adaptive_context: bool = True, adaptive_margin: float = 5.0,
+                 adaptive_parent_pool: int = 12, adaptive_candidates: int = 0,
+                 parent_window_chars: int = 700, parent_window_stride: int = 350):
         if mode not in ("dense", "bm25", "hybrid", "hybrid_rerank", "mmr"):
             raise ValueError(f"Unknown retrieval mode {mode!r}")
+        if adaptive_margin < 0:
+            raise ValueError("adaptive_margin must be >= 0")
+        if adaptive_parent_pool <= 0:
+            raise ValueError("adaptive_parent_pool must be > 0")
+        if adaptive_candidates < 0:
+            raise ValueError("adaptive_candidates must be >= 0 (0 = max(4*k, 12))")
+        if parent_window_chars <= 0:
+            raise ValueError("parent_window_chars must be > 0")
+        if not 0 < parent_window_stride <= parent_window_chars:
+            raise ValueError("parent_window_stride must be in (0, parent_window_chars]")
         self.vectorstore = vectorstore
         self.chunks = list(chunks)
         self.k = k
@@ -160,6 +172,12 @@ class HybridRetriever:
         self.expand_parents = expand_parents
         self.reranker = reranker or CrossEncoderReranker()
         self.mmr = mmr
+        self.adaptive_context = adaptive_context
+        self.adaptive_margin = adaptive_margin
+        self.adaptive_parent_pool = adaptive_parent_pool
+        self.adaptive_candidates = adaptive_candidates
+        self.parent_window_chars = parent_window_chars
+        self.parent_window_stride = parent_window_stride
         self.last_degraded = False
         self.bm25_index = BM25Index(self.chunks) if mode in ("bm25", "hybrid", "hybrid_rerank") else None
 
@@ -200,9 +218,85 @@ class HybridRetriever:
                 break
         return out
 
+    @staticmethod
+    def _windows(text: str, size: int, stride: int) -> list[str]:
+        """Split text into overlapping windows, collapsing whitespace so offsets stay stable."""
+        compact = re.sub(r"\s+", " ", text).strip()
+        if not compact:
+            return []
+        if len(compact) <= size:
+            return [compact]
+        out, start = [], 0
+        while start < len(compact):
+            out.append(compact[start:start + size])
+            if start + size >= len(compact):
+                break
+            start += stride
+        return out
+
+    def _adaptive_expand(self, query: str, children: list[Document], k: int) -> list[Document]:
+        """Pick fewer, better parents: rank each parent by its best local window score.
+
+        Problem: a ~480-char child expands to a ~1300-char parent, and k=4 then forces
+        irrelevant parents into the prompt. Context relevance is a precision metric, so
+        the fixed k is the bug. Here we score every 700-char window inside each candidate
+        parent, take the parent's best window as its score, and keep parents until the
+        score drops more than `adaptive_margin` below the best parent (minimum 1, max k).
+
+        Full parents are still returned: trimming to the winning window preserved precision
+        but lost evidence that straddled a window boundary in offline evaluation.
+        """
+        pool, seen = [], set()
+        for doc in children:
+            pid = doc.metadata.get("parent_id")
+            parent = self.parents.get(pid) if pid else None
+            chosen = parent or doc
+            key = pid or chosen.metadata.get("chunk_id") or chosen.page_content[:80]
+            if key in seen:
+                continue
+            seen.add(key)
+            pool.append((key, chosen))
+            if len(pool) >= self.adaptive_parent_pool:
+                break
+        if not pool:
+            return children[:k]
+
+        windows = []
+        for key, parent in pool:
+            for text in self._windows(parent.page_content, self.parent_window_chars,
+                                      self.parent_window_stride):
+                windows.append(Document(page_content=text, metadata={"parent_id": key}))
+        if not windows:
+            return self._expand(children, k)
+
+        scored = self.reranker.rerank(query, windows, len(windows))
+        best = {key: -math.inf for key, _ in pool}
+        for doc in scored:
+            key = doc.metadata.get("parent_id")
+            if key not in best:
+                continue
+            score = float(doc.metadata.get("rerank_score") or 0.0)
+            best[key] = max(best[key], score)
+
+        ranked = sorted(pool, key=lambda item: -best[item[0]])
+        top = best[ranked[0][0]]
+        chosen = []
+        for key, parent in ranked:
+            if len(chosen) >= k:
+                break
+            if chosen and best[key] < top - self.adaptive_margin:
+                break
+            chosen.append(parent)
+        return chosen or children[:1]
+
     def search(self, query: str, k: int | None = None, expand_parents: bool | None = None) -> list[Document]:
         k = k or self.k
         expand = self.expand_parents if expand_parents is None else expand_parents
+        use_adaptive = (self.mode == "hybrid_rerank" and expand and bool(self.parents)
+                        and self.adaptive_context)
+        candidate_k = k
+        if use_adaptive:
+            candidate_k = self.adaptive_candidates or max(k * 4, 12)
 
         if self.mode == "dense":
             docs = self._dense(query, k)
@@ -216,14 +310,17 @@ class HybridRetriever:
             fused = reciprocal_rank_fusion([dense, lexical], k=self.rrf_k,
                                            weights=[self.dense_weight, self.bm25_weight])
             if self.mode == "hybrid_rerank":
-                docs = self.reranker.rerank(query, fused[:self.fetch_k], k)
+                docs = self.reranker.rerank(query, fused[:self.fetch_k], candidate_k)
                 if not self.reranker.active:       # model failed to load -> fused order was used
                     self.last_degraded = True
             else:
                 docs = fused[:k]
 
         if expand:
-            docs = self._expand(docs, k)
+            if use_adaptive and self.rerank_active:
+                docs = self._adaptive_expand(query, docs, k)
+            else:
+                docs = self._expand(docs, k)
         return docs[:k]
 
     def invoke(self, query: str, **kwargs) -> list[Document]:
