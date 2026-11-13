@@ -140,7 +140,12 @@ or adaptive is faster. The adaptive prompt is ~350 input tokens smaller, which i
 | logs include request_id/timings but redact contexts by default | `test_logs_*` |
 | level-4 judging skips rows without contexts instead of crashing | `test_level4_judge_skips_rows_without_contexts` |
 
-`python -m pytest -q tests` → **54 passed**.
+`tests/test_service.py` covers the public app layer: one indexed session per video (including
+concurrent first loads), LRU eviction, per-browser and process-wide question caps, transcript-length
+limits, history formatting for query rewriting, clickable citation rendering, friendly errors, and
+the Gradio handlers without network calls.
+
+`python -m pytest -q tests` → **75 passed**.
 
 ## 5. Citation check on the rerank answers
 

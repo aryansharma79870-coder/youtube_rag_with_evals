@@ -157,6 +157,9 @@ instead of an assumption.
 | `retriever.py` | in-house **BM25**, **RRF**, hybrid, MMR, optional **cross-encoder rerank**, parent expansion |
 | `prompts.py` | `v0` / `v1` / `v2` / `v2_strict`; timestamps + "answer completely" + anti-truncation rules |
 | `rag_pipeline.py` | strategy/retrieval config, parent expansion, optional query rewrite / CRAG / Self-RAG |
+| `service.py` | **new** product layer: per-video LRU session cache, question budgets, friendly errors, citation links |
+| `app.py` | **new** Gradio chat demo: load a URL, ask follow-ups, clickable timestamp sources |
+| `tests/test_service.py` | **new** offline tests for cache reuse/eviction, limits, history formatting, citation rendering, app wiring |
 | `budget.py` | **new** request deadline + context-size budget (serving limits, not chunking) |
 | `citations.py` | **new** post-generation `[n]` / `[mm:ss]` validation + dangling-marker stripping |
 | `monitor.py` | request_id/timings logging, context redaction by default, size-based rotation |
@@ -277,7 +280,7 @@ python -m pip install -r requirements.txt
 # exact reproducibility: python -m pip install -r requirements.lock.txt
 copy .env.example .env             # then put your real GOOGLE_API_KEY in .env
 
-# 2) offline tests (no API key, no network, ~4 s)
+# 2) offline tests (no API key, no network)
 python -m pytest -q tests
 
 # 3) free retrieval eval — the table in section 1
@@ -305,7 +308,32 @@ App / chat:
 
 ```powershell
 python rag.py                     # interactive CLI
+python app.py                     # web app at http://localhost:7860
 ```
+
+The web app is the public demo: paste one YouTube link → lazy-index that video → ask follow-up
+questions → every answer cites clickable `?t=` timestamps. It keeps one indexed `YouTubeRAG` per
+video in a bounded LRU cache, so questions do not re-fetch or re-embed the transcript. A visitor
+never sees the API key; it stays in the server environment/secret. Deployment steps (Hugging Face
+Spaces, limits, persistent storage) are in **[DEPLOY.md](DEPLOY.md)**.
+
+The demo defaults are tuned for that use case:
+
+```python
+RagConfig(
+    retrieval_mode="hybrid_rerank",  # best measured quality; use "hybrid" on a weak host
+    adaptive_context=True,
+    query_rewrite=True,              # only fires when there is conversation history
+    request_timeout_s=60,
+    max_context_chars=12_000,
+    max_output_tokens=500,
+    citation_policy="strip_invalid",
+)
+```
+
+`RAG_MAX_SESSIONS` (default 4) bounds indexed videos, `RAG_MAX_TRANSCRIPT_CHARS` (500k) bounds
+memory, and `RAG_MAX_QUESTIONS_PER_SESSION` / `RAG_MAX_QUESTIONS_TOTAL` (30 / 500) bound Gemini
+spend. Set `RAG_SHOW_METRICS=1` to append latency/token/cost to each answer for a demo.
 
 > **Upgrading from the old version?** Delete the old `chroma_db/` folder. It contained every chunk
 > five times (525 rows / 105 unique). The new code uses content-addressed IDs and separate
@@ -336,6 +364,14 @@ Environment (`.env`; never commit it):
 | `RAG_LOG_BACKUPS` | `3` | keep `.1 … .3` |
 | `APP_VERSION` | `dev` | stamped on every log row |
 | `RAG_SESSION` | `cli` | default session id when none is supplied |
+| `RAG_MAX_TRANSCRIPT_CHARS` | `500000` | reject videos longer than this (bounded memory) |
+| `RAG_MAX_SESSIONS` | `4` | indexed videos kept in the web app's LRU cache |
+| `RAG_MAX_QUESTIONS_PER_SESSION` | `30` | per-browser question cap; `0` = unlimited |
+| `RAG_MAX_QUESTIONS_TOTAL` | `500` | process-wide cap, roughly the free Gemini daily quota; `0` = unlimited |
+| `RAG_CHROMA_DIR` | `./chroma_db` | Chroma directory; use `/data/chroma` on a persistent Space |
+| `RAG_REQUEST_TIMEOUT_S` | `60` | per-question wall-clock budget in the web app |
+| `RAG_SHOW_METRICS` | `0` | `1` = append latency/tokens/cost to answers |
+| `RAG_RETRIEVAL_MODE` | `hybrid_rerank` | set `hybrid` if the host cannot run the cross-encoder |
 
 The measured results ledger lives in **[evals/RESULTS.md](evals/RESULTS.md)**.
 
