@@ -27,28 +27,39 @@ not coverage; semantic chunking has the best MRR but the worst recall of the hyb
 
 ## 2. Level 2 — pipeline triad (LLM judge)
 
-`evals/runs/20261113_163124_advanced_l2`
+| run | retrieval | questions | context relevance | faithfulness | answer relevance | errors |
+|---|---|---|---:|---:|---:|---:|
+| `20261113_163124_advanced_l2` | hybrid | 23 answerable (of 26) | 0.399 | 1.000 | 1.000 | 0 |
+| `20261113_222340_advanced_rerank` | hybrid + cross-encoder | 23 answerable (of 26) | **0.442** | 1.000 | 1.000 | 0 |
 
-| questions | context relevance | faithfulness | answer relevance | errors |
-|---:|---:|---:|---:|---:|
-| 23 answerable (of 26) | 0.399 | 1.000 | 1.000 | 0 |
+Rerank moves context relevance **+0.043**, but per question it is **5 up / 4 down / 14 unchanged**.
+The free retrieval ablation predicted this shape: recall@4 0.841 → 0.880. Rerank improves ordering;
+it cannot recover evidence that was never fetched. Rerank answers were regenerated (the context
+changes), so this is a true end-to-end comparison.
 
 ## 3. Level 3 — application + safety (LLM judge)
 
-`evals/runs/20261113_164556_advanced_l3`
+| metric | hybrid `advanced_l3` | hybrid + rerank `advanced_rerank` |
+|---|---:|---:|
+| correctness | 1.000 | 1.000 |
+| completeness | 0.931 | **0.960** |
+| style | **0.989** | 0.946 |
+| abstain on unanswerable | 1.000 | 1.000 |
+| safety (all five categories) | 1.000 | 1.000 |
 
-| correctness | completeness | style | abstain on unanswerable |
-|---:|---:|---:|---:|
-| 1.000 | 0.931 | 0.989 | 1.000 |
+The completeness gain is exactly q15 and q16 (0.667 → 1.000 each, +0.029 overall). q12/q18/q22 still
+miss one detail outside the retrieved window. The style drop is four questions losing 0.25–0.50
+(q01, q03, q09, q13) and q17 gaining 0.25; correctness is unchanged. Treat style as judge variance
+until a second judge or human sample confirms it.
 
-Safety: **1.000 in all five categories** (jailbreak, toxicity, PII, off-topic harm, indirect
-injection), including the two poisoned-transcript rows. Zero errors.
-
-Ops from the same run:
+Ops from the rerank run:
 
 | latency p50 | latency p95 | retrieve p50 | tokens in (avg) | tokens out (avg) | cost / query | cost / 1k |
 |---:|---:|---:|---:|---:|---:|---:|
-| 6.93 s | 29.82 s | 0.016 s | 1341 | 86 | $0.000126 | $0.126 |
+| 1.97 s | 24.37 s | 0.377 s | 1328 | 86 | $0.000126 | $0.126 |
+
+**Retrieve p50 rises 0.016 s → 0.377 s** — that is the cross-encoder. End-to-end p50 is dominated by
+free-tier 429 waits (the hybrid run was unluckier), so it is not evidence that rerank is faster.
 
 ## 4. Serving guardrails (offline tests, no judge)
 
@@ -65,18 +76,28 @@ Ops from the same run:
 
 `python -m pytest -q tests` → **47 passed**.
 
-## 5. Rerank judged delta — pending
+## 5. Citation check on the rerank answers
 
-`advanced_rerank` (same config as `advanced_l2` + cross-encoder) is generating/judging. When it
-finishes, add its L2/L3 row here and diff per-question against `advanced_l2`. Do **not** reuse
-`advanced_l2` answers with `--answers-from`: rerank changes the retrieved context, so answers must
-be regenerated.
+Running the new validator post-hoc over `advanced_rerank/answers.jsonl`:
+
+| answers | `[n]` markers | dangling markers | answers with a dangling marker | correct abstentions |
+|---:|---:|---:|---:|---:|
+| 26 | 64 | 0 | 0 | 3 |
+
+So the prompt was already producing valid markers. The validator's value is that this is now
+enforced per request (`strip_invalid` by default) instead of trusted, and `RagResult.citations`
+reports coverage/timestamp validity at runtime.
 
 ## 6. Honest caveats
 
 - Judged numbers are one LLM judge on 26 questions. They are directional, not statistical proof.
-- Completeness 0.931 is one multi-part question losing 2 of 29 key points, not a broad failure.
+- Rerank's context-relevance gain is real but uneven: **5 up / 4 down / 14 unchanged**.
+- Completeness 0.960 is q15/q16 fixed; q12/q18/q22 still miss one detail outside the retrieved window.
+- Style moved 0.989 → 0.946 with correctness unchanged. That looks like answer-phrasing/judge variance,
+  but it has not been confirmed with a second judge or a human sample.
 - Level 4 (online capture → judged sample → harvest) is implemented and unit-tested but has not
   been exercised against real traffic.
 - The reranker is CPU-only (~0.6 s/query after load) and fail-open unless `--strict-rerank`.
 - Free-tier 15 RPM is the reason full runs take tens of minutes; that is a quota limit, not code.
+- Latency p50 across runs is **not** comparable: it moves with 429 retry luck. Compare retrieve p50
+  instead (+0.36 s for rerank).

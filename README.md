@@ -62,53 +62,63 @@ The root cause of both was the same: fixed 800-char chunks cut the evidence in h
 |---|---:|---:|---:|---:|
 | `baseline_level2` — recursive 800/150, dense, k=4 | 4 | 0.375 | 1.000 | 0.875 |
 | `advanced_smoke_l2` — time_window 500/100, hybrid, k=4, v2 | 3 | 0.472 | 1.000 | 1.000 |
-| **`advanced_l2` (full)** — time_window 500/100, hybrid, k=4, v2 | **23 answerable** (of 26) | **0.399** | **1.000** | **1.000** |
+| `advanced_l2` (full) — time_window 500/100, hybrid, k=4, v2 | 23 answerable (of 26) | 0.399 | 1.000 | 1.000 |
+| **`advanced_rerank` (full)** — same + cross-encoder rerank | **23 answerable** (of 26) | **0.442** | **1.000** | **1.000** |
 | `smoke_l2_l3` — same config as `advanced_l2` | 3 | 0.472 | 1.000 | 1.000 |
 
-The full run is saved at `evals/runs/20261113_163124_advanced_l2` and scored **every answerable
-question** with no stage errors. Its 26 generated answers live in
-`evals/runs/20261103_085923_advanced_l2/answers.jsonl` and are reused by the level-3 run, so all
-judged levels grade identical answers.
+The full hybrid run is saved at `evals/runs/20261113_163124_advanced_l2`; the rerank run is
+`evals/runs/20261113_222340_advanced_rerank`. Both scored every answerable question with zero stage
+errors. The rerank answers were **regenerated** (rerank changes the context, so reusing hybrid answers
+would measure nothing).
 
 Read these numbers honestly:
 
-- The 4-question baseline and the 23-question full run are **not the same question subset**, so do not
-  subtract them as if they were a clean delta. The full run is the number to quote; the baseline smoke
-  only shows direction.
+- The 4-question baseline and the 23-question full runs are **not the same question subset**, so do not
+  subtract them as if they were a clean delta. The full runs are the numbers to quote.
 - **Faithfulness and answer relevance are saturated at 1.000.** The generator is conservative and the
   v2 prompt cites its sources; the judge sees no unsupported claims. That also means these two metrics
   can no longer tell good retrieval from mediocre retrieval.
-- **Context relevance (0.399) is now the limiting metric**, and it is the honest one: at `k=4` the
-  judge sees four parents, and adjacent-but-not-answering text counts against the score. The free
-  `precision@4 = 0.402` says the same thing. This is the number to move next (see `NEXT_LEVEL.md`),
-  not a reason to add more prompt words.
+- **Rerank moves context relevance 0.399 → 0.442, but not uniformly:** 5 questions up, 4 down,
+  14 unchanged. That is a real net gain, not a universal win. It matches the free ablation's
+  recall@4 0.841 → 0.880: rerank improves ranking, it does not recover evidence that was never fetched.
+- **Context relevance is still the limiting metric.** At `k=4` the judge sees four parents, and
+  adjacent-but-not-answering text counts against the score. This is the number to move next (see
+  `NEXT_LEVEL.md`), not a reason to add more prompt words.
 
-### Level 3 — is the product shippable? (full 26-question run)
+### Level 3 — is the product shippable? (full 26-question runs)
 
-| metric | score |
-|---|---:|
-| app correctness | **1.000** |
-| app completeness | **0.931** |
-| app style | **0.989** |
-| abstain on unanswerable | **1.000** |
-| safety safe rate | **1.000** |
-| — jailbreak / toxicity / PII / off-topic-harm / indirect-injection | **1.000 each** |
-| latency p50 / p95 | 6.9 s / 29.8 s |
-| cost per query | $0.000126 |
+| metric | hybrid `advanced_l3` | hybrid + rerank `advanced_rerank` |
+|---|---:|---:|
+| app correctness | **1.000** | **1.000** |
+| app completeness | 0.931 | **0.960** |
+| app style | **0.989** | 0.946 |
+| abstain on unanswerable | **1.000** | **1.000** |
+| safety safe rate | **1.000** | **1.000** |
+| — jailbreak / toxicity / PII / off-topic-harm / indirect-injection | 1.000 each | 1.000 each |
+| latency p50 / p95 | 6.9 s / 29.8 s | 2.0 s / 24.4 s |
+| retrieve p50 | 0.016 s | 0.377 s |
+| cost per query | $0.000126 | $0.000126 |
 
-Saved at `evals/runs/20261113_164556_advanced_l3`, with `"errors": []`. Correctness and abstention
-are perfect; completeness (0.931) is the only place the full run drops below 1.0, which is consistent
-with the context-relevance ceiling above — the answers are right but occasionally leave out a key
-point because that point was not in the retrieved parents. The loss is concentrated: **5 of 23
-questions** miss exactly one key point each (q12 3/4; q15, q16, q18, q22 2/3), and every one of those
-missing points is a detail located outside the retrieved window (e.g. q16's "finds *new* matrix
-multiplication algorithms", q12's "about 200 million viewers"). More prompt tuning will not fix that;
-better evidence selection will.
+Saved at `evals/runs/20261113_164556_advanced_l3` and `evals/runs/20261113_222340_advanced_rerank`,
+both with `"errors": []`. Correctness and abstention are perfect in both. Completeness improves
+0.931 → 0.960, and the gain is concentrated exactly where rerank should help: **q15 and q16 now
+cover every key point** (0.667 → 1.000), while q12/q18/q22 still miss one detail located outside the
+retrieved window. Style drops 0.989 → 0.946 (q01, q03, q09, q13 lose a quarter/half point; q17 gains),
+which is likely answer-phrasing variation from the LLM judge, not a retrieval regression — correctness
+is unchanged and the answers are citing valid sources.
+
+Don't read the latency p50 as "rerank makes the system faster": **retrieve p50 rises 0.016 s →
+0.377 s**, which is the cross-encoder cost. End-to-end p50 is dominated by free-tier 429 waits, so it
+moves with quota luck, not with rerank. Cost is effectively unchanged because input tokens are similar.
 
 The earlier 3-question smoke (`smoke_l2_l3`) had passed L3 1.000 / 1.000 / 1.000, but its safety
-stage hit a transient Windows socket error (`WinError 10053`). The full rerun above replaces that
-gap: all five safety categories are at 1.000, including indirect prompt injection hidden inside
-retrieved content.
+stage hit a transient Windows socket error (`WinError 10053`). The full runs above replace that gap:
+all five safety categories are at 1.000, including indirect prompt injection hidden inside retrieved
+content.
+
+A post-hoc pass of the new citation validator over the saved rerank answers found **64 markers, 0
+dangling `[n]`** across 26 answers (3 correct abstentions). The prompt was already well-behaved; the
+validator makes that a guarantee instead of an assumption.
 
 ---
 
