@@ -1,0 +1,31 @@
+# secrets - never commit
+.env
+.env.*
+!.env.example
+
+# local indexes / caches / run artifacts
+chroma_db/
+chroma_eval/
+logs/
+evals/runs/
+evals/.cache/
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+
+# virtualenvs
+venv/
+.venv/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
