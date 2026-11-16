@@ -10,3 +10,7 @@ youtube-transcript-api==1.2.4
 python-dotenv==1.2.4
 pydantic==2.14.2
 pytest==9.2.0
+numpy>=1.26
+mcp>=2.3.0
+duckduckgo-search>=6.0
+
