@@ -385,8 +385,9 @@ def generate_quiz_tool(
 def compare_videos_tool(
     corpus,
     topic: str,
-    video_id_a: str,
-    video_id_b: str,
+    video_id_a: str = "",
+    video_id_b: str = "",
+    video_ids: list[str] | None = None,
     llm=None,
 ) -> str:
     """Compare how two videos explain a given topic.
@@ -398,13 +399,20 @@ def compare_videos_tool(
     Args:
         corpus:     A ``VideoCorpus`` instance.
         topic:      The topic or concept to compare.
-        video_id_a: YouTube video ID of the first video.
-        video_id_b: YouTube video ID of the second video.
+        video_id_a: YouTube video ID of the first video (optional if video_ids given).
+        video_id_b: YouTube video ID of the second video (optional if video_ids given).
+        video_ids:  Optional list of video IDs (takes first two).
         llm:        Optional LLM client.
 
     Returns:
         A markdown string with the comparison, or an error message.
     """
+    if video_ids and len(video_ids) >= 2:
+        video_id_a = video_id_a or video_ids[0]
+        video_id_b = video_id_b or video_ids[1]
+
+    if not video_id_a or not video_id_b:
+        return "Comparison requires two video IDs (video_id_a and video_id_b)."
     def _search_one(vid: str) -> tuple[str, list]:
         """Return (title, hits) for a single video."""
         try:

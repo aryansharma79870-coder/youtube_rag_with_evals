@@ -13,4 +13,6 @@ pytest==9.2.0
 numpy>=1.26
 mcp>=2.3.0
 duckduckgo-search>=6.0
+bcrypt>=4.0
+
 

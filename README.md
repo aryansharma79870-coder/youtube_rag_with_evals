@@ -377,7 +377,75 @@ The measured results ledger lives in **[evals/RESULTS.md](evals/RESULTS.md)**.
 
 ---
 
-## 4. Architecture
+## 2. Interactive AI Learning Assistant (Web Dashboard)
+
+A full agentic learning suite with multi-video corpus search, external research tools (DuckDuckGo + ArXiv), user authentication (bcrypt + SQLite), and persistent analytics.
+
+### Quickstart
+
+1. **Activate virtual environment**:
+   ```bash
+   venv\Scripts\activate   # Windows
+   # or: source venv/bin/activate (Linux/Mac)
+   ```
+
+2. **Set up `.env`**:
+   Ensure `GOOGLE_API_KEY=your_gemini_api_key` is set in `.env`.
+
+3. **Launch the Dashboard**:
+   ```bash
+   python dashboard.py
+   ```
+   Opens automatically in your browser at **http://localhost:7861**.
+
+### Step-by-Step User Guide
+
+1. **Register / Login**:
+   - On first visit, switch to the **📝 Register** tab to create an account (email, username, password).
+   - Once registered, login with your credentials. Your session is securely maintained.
+2. **Add Videos to Your Library (📚 My Library)**:
+   - Paste any YouTube URL (e.g. `https://www.youtube.com/watch?v=...`) and click **➕ Add Video**.
+   - The transcript is fetched, chunked, and indexed into your personal library.
+3. **Ask & Chat (💬 Ask & Chat)**:
+   - Type any question about your videos. The system uses hybrid retrieval (BM25 + dense embedding) across your videos and cites exact timestamps `[N - mm:ss]`.
+   - Optionally scope your question to specific video IDs in the filter box.
+4. **Deep Research (🔬 Deep Research)**:
+   - Ask complex multi-source questions (e.g. *"Compare AlphaFold mechanisms and verify against recent papers"*).
+   - The autonomous `LearningAgent` decomposes the question into sub-tasks, calls external search tools (web & ArXiv) alongside video transcripts, and produces a cited synthesis.
+5. **Study Guides (📖 Study Guide)**:
+   - Enter any Video ID and generate a complete study guide (TL;DR, core concepts, formulas, exam questions). Cached automatically in SQLite.
+6. **Active Recall Quizzes (🧠 Quiz)**:
+   - Generate custom multiple-choice quizzes with answer keys and timestamped explanations. Click **💾 Save Quiz** to store it in your profile history.
+7. **Side-by-Side Video Comparison (⚖️ Compare)**:
+   - Compare two videos on a topic to see agreements, contradictions, and unique coverage.
+8. **Moment Search (🔍 Moment Search)**:
+   - Search for specific concepts across all your videos to find the exact timestamps where they are discussed.
+9. **Learning History & Stats (📊 History)**:
+   - View your total study metrics, past conversations, research runs, and saved quizzes.
+
+---
+
+## 3. MCP Server (Model Context Protocol)
+
+Expose all 10 AI learning tools to external desktop agents (Claude Desktop, Cursor, Antigravity):
+
+```bash
+python mcp_server.py
+```
+
+Add to your MCP configuration (e.g., `claude_desktop_config.json`):
+```json
+{
+  "mcpServers": {
+    "youtube-learning-assistant": {
+      "command": "python",
+      "args": ["c:/Users/ASUS/OneDrive/Desktop/youtube_rag_with_evals/youtube_rag/mcp_server.py"]
+    }
+  }
+}
+```
+
+---
 
 ```
 YouTube URL

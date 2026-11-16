@@ -9,6 +9,7 @@ chroma_eval/
 logs/
 evals/runs/
 evals/.cache/
+*.db
 
 # python
 __pycache__/
