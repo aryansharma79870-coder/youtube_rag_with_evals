@@ -136,9 +136,30 @@ class RagResult:
 
 
 def _text(content) -> str:
-    if isinstance(content, str):
-        return content
-    return "".join(p if isinstance(p, str) else p.get("text", "") for p in content)
+    from llm import message_text
+    return message_text(content)
+
+
+def rewrite_followup(question: str, history: list[str] | None, tracker) -> str:
+    """Turn a follow-up into a standalone search query (shared by single- and multi-video chat).
+
+    Standalone questions are returned untouched: rewriting them dropped entities in testing.
+    """
+    if not history:
+        return question
+    recent = "\n".join(history[-4:])
+    prompt = f"""Rewrite the follow-up question into one standalone search query for a YouTube transcript.
+Keep names, numbers, dates and technical terms exactly as written. Do not answer the question.
+Return only the query, no prefix.
+
+Conversation so far:
+{recent}
+
+Follow-up: {question}
+Search query:"""
+    q = tracker.text(prompt)
+    q = re.sub(r"^\s*(search\s+query|query|standalone\s+question)\s*:\s*", "", q, flags=re.I)
+    return q.strip().strip('"') or question
 
 
 class _LLMCall:
@@ -235,19 +256,7 @@ class YouTubeRAG:
         # numbers/entities, so only rewrite when there is conversation history (a follow-up).
         if not self.cfg.query_rewrite or not history:
             return question
-        recent = "\n".join(history[-4:])
-        prompt = f"""Rewrite the follow-up question into one standalone search query for a YouTube transcript.
-Keep names, numbers, dates and technical terms exactly as written. Do not answer the question.
-Return only the query, no prefix.
-
-Conversation so far:
-{recent}
-
-Follow-up: {question}
-Search query:"""
-        q = tracker.text(prompt)
-        q = re.sub(r"^\s*(search\s+query|query|standalone\s+question)\s*:\s*", "", q, flags=re.I)
-        return q.strip().strip('"') or question
+        return rewrite_followup(question, history, tracker)
 
     def retrieve(self, question: str, k: Optional[int] = None, expand_parents: Optional[bool] = None):
         if hasattr(self.retriever, "search"):
@@ -366,7 +375,10 @@ Specific search query:""").strip().strip('"') or q
         answer = gen.text
         used_docs = gen.docs or docs
         t4 = time.perf_counter()
-        budget.check("verification")
+        if self.cfg.self_rag_verify:
+            # M1: only gate on the deadline when verification will actually spend more time.
+            # A finished answer must not be discarded just because generation used the budget.
+            budget.check("verification")
         answer, _ = self.verify_grounded(question, answer, used_docs, tracker)
         t5 = time.perf_counter()
 

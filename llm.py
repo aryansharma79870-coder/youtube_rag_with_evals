@@ -27,6 +27,28 @@ _RETRYABLE = (
 )
 
 
+def message_text(resp) -> str:
+    """Return the plain text of whatever an LLM call produced.
+
+    ``invoke_with_retry`` returns a LangChain message, not a string. Gemini messages may carry
+    ``content`` as a str or as a list of parts (str or ``{"type": "text", "text": ...}`` dicts).
+    """
+    if resp is None:
+        return ""
+    content = resp if isinstance(resp, (str, list)) else getattr(resp, "content", resp)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict) and isinstance(part.get("text"), str):
+                parts.append(part["text"])
+        return "".join(parts)
+    return str(content)
+
+
 def is_retryable(exc: BaseException) -> bool:
     text = f"{type(exc).__name__} {exc}".lower()
     return any(marker in text for marker in _RETRYABLE)

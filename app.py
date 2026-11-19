@@ -9,6 +9,7 @@ never sent to the browser; the browser only sees answers, sources, and friendly 
 from __future__ import annotations
 
 import os
+import sys
 import uuid
 
 import gradio as gr
@@ -38,6 +39,13 @@ def _disabled(interactive: bool = False):
     return gr.update(interactive=interactive)
 
 
+# Output order shared by load_video / new_video:
+#   url, status, chatbot, question, send, new, video_id state, client id state
+def _chat_enabled(enabled: bool):
+    """Enable/disable question box, Send and New-video together (one source of truth)."""
+    return _disabled(enabled), _disabled(enabled), _disabled(enabled)
+
+
 def _status_or_welcome(cache: SessionCache, video_id: str, client_id: str) -> str:
     if not video_id:
         return WELCOME
@@ -56,15 +64,15 @@ def build_demo(cache: SessionCache | None = None) -> gr.Blocks:
     def load_video(url: str, client_id: str):
         client_id = client_id or uuid.uuid4().hex
         if missing_api_key():
-            return url, MISSING_KEY, [], "", _disabled(False), _disabled(False), "", client_id
+            return (url, MISSING_KEY, [], *_chat_enabled(False), "", client_id)
         try:
             session = cache.get(url)
         except Exception as exc:  # noqa: BLE001 - show a safe message, log the real error
-            print(f"[app] load failed: {type(exc).__name__}: {exc}")
+            print(f"[app] load failed: {type(exc).__name__}: {exc}", file=sys.stderr)
             return (url, f"**Could not load the video.**\n\n{friendly_error(exc)}", [],
-                    "", _disabled(False), _disabled(False), "", client_id)
+                    *_chat_enabled(False), "", client_id)
         return (session.url, session_status(session, config, client_id), [],
-                "", _disabled(True), _disabled(True), session.video_id, client_id)
+                *_chat_enabled(True), session.video_id, client_id)
 
     def ask_video(question: str, history: list[dict] | None, video_id: str, client_id: str):
         history = list(history or [])
@@ -99,7 +107,7 @@ def build_demo(cache: SessionCache | None = None) -> gr.Blocks:
 
     def new_video(video_id: str, client_id: str):
         # Do not drop the shared index: another visitor may be chatting with the same video.
-        return "", startup_status, [], "", _disabled(False), _disabled(False), "", client_id
+        return "", startup_status, [], *_chat_enabled(False), "", client_id
 
     with gr.Blocks(title="Chat with a YouTube video", fill_width=True) as demo:
         gr.Markdown(
@@ -154,7 +162,7 @@ def build_demo(cache: SessionCache | None = None) -> gr.Blocks:
             )
 
         state = gr.State("")
-        client = gr.State("")
+        client = gr.BrowserState("", storage_key="yt_rag_client_id")   # M2: survives a page refresh
 
         load.click(
             fn=load_video,

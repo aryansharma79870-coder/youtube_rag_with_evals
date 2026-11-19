@@ -10,6 +10,9 @@ logs/
 evals/runs/
 evals/.cache/
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
 
 # python
 __pycache__/

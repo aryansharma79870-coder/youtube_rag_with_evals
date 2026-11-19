@@ -21,6 +21,9 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
+from config import env_bool as _env_bool, env_float as _env_float, env_int as _env_int
+from config import product_rag_config  # re-exported: tests and callers import it from here
+from errors import UserFacingError
 from ingestion import canonical_url, extract_video_id, get_transcript
 from rag_pipeline import RagConfig, RagResult, YouTubeRAG
 
@@ -35,10 +38,6 @@ MAX_CLIENTS_PER_VIDEO = 1_000            # keeps per-browser counters from growi
 
 
 # --------------------------------------------------------------------------- errors
-
-class UserFacingError(Exception):
-    """An error whose message is safe and useful to show to a visitor."""
-
 
 class InvalidVideoURL(UserFacingError):
     pass
@@ -65,18 +64,6 @@ class DemoQuestionLimit(UserFacingError):
 
 
 # --------------------------------------------------------------------------- config
-
-def _env_int(name: str, default: int) -> int:
-    return int(os.getenv(name, str(default)))
-
-
-def _env_float(name: str, default: float) -> float:
-    return float(os.getenv(name, str(default)))
-
-
-def _env_bool(name: str, default: bool = False) -> bool:
-    return os.getenv(name, "1" if default else "0").strip().lower() in ("1", "true", "yes", "on")
-
 
 @dataclass(frozen=True)
 class AppConfig:
@@ -110,35 +97,6 @@ class AppConfig:
         )
 
 
-def product_rag_config(url: str, *, persist_directory: str | None = "./chroma_db") -> RagConfig:
-    """The public-demo defaults: quality first, but with serving limits and no extra LLM loops.
-
-    Query rewriting is enabled only for follow-ups (the pipeline already skips it when history is
-    empty). CRAG/Self-RAG calls are opt-in because every extra call spends the free-tier quota.
-    """
-    return RagConfig(
-        video_url=url,
-        strategy="time_window",
-        chunk_size=500,
-        chunk_overlap=100,
-        k=4,
-        fetch_k=20,
-        retrieval_mode=os.getenv("RAG_RETRIEVAL_MODE", "hybrid_rerank"),
-        expand_parents=True,
-        adaptive_context=True,
-        adaptive_margin=5.0,
-        query_rewrite=True,
-        crag_grade=_env_bool("RAG_CRAG", False),
-        self_rag_verify=_env_bool("RAG_SELF_RAG", False),
-        prompt_version="v2",
-        citation_policy="strip_invalid",
-        request_timeout_s=_env_float("RAG_REQUEST_TIMEOUT_S", 60.0),
-        max_context_chars=_env_int("RAG_MAX_CONTEXT_CHARS", 12_000),
-        max_output_tokens=_env_int("RAG_MAX_OUTPUT_TOKENS", 500),
-        persist_directory=persist_directory,
-    )
-
-
 # --------------------------------------------------------------------------- sessions
 
 @dataclass
@@ -152,7 +110,11 @@ class VideoSession:
     question_counts: "OrderedDict[str, int]" = field(default_factory=OrderedDict, repr=False)
     created_at: float = field(default_factory=time.time)
     last_used: float = field(default_factory=time.time)
-    lock: Any = field(default_factory=threading.RLock, repr=False)
+    lock: Any = field(default_factory=threading.RLock, repr=False)      # guards the counters only
+    # M3: a few questions about the same video may run at once; the old design held `lock`
+    # for the whole LLM call, so every visitor to a popular video queued behind each other.
+    gate: Any = field(default_factory=lambda: threading.BoundedSemaphore(
+        _env_int("RAG_MAX_CONCURRENT_PER_VIDEO", 3)), repr=False)
 
     def remaining_questions(self, limit: int, client_id: str = "anonymous") -> int | None:
         if limit <= 0:
@@ -242,29 +204,29 @@ class SessionCache:
 
         client_id = client_id or "anonymous"
         session = self.get_by_id(video_id)
-        with session.lock:
-            with self._lock:
-                per_session = self.cfg.max_questions_per_session
-                used_by_this_client = session.question_counts.get(client_id, 0)
-                if per_session > 0 and used_by_this_client >= per_session:
-                    raise QuestionLimit(
-                        f"This session has used all {per_session} questions. "
-                        "Load another video to keep chatting."
-                    )
-                total = self.cfg.max_questions_total
-                if total > 0 and self.total_questions >= total:
-                    raise DemoQuestionLimit(
-                        "The public demo has reached its question budget for now. "
-                        "Please try again later."
-                    )
-                # Count before the call: a quota/network failure still consumed a request.
-                session.question_counts[client_id] = used_by_this_client + 1
-                session.question_counts.move_to_end(client_id)
-                while len(session.question_counts) > MAX_CLIENTS_PER_VIDEO:
-                    session.question_counts.popitem(last=False)
-                session.questions_used += 1
-                self.total_questions += 1
+        with session.lock, self._lock:
+            per_session = self.cfg.max_questions_per_session
+            used_by_this_client = session.question_counts.get(client_id, 0)
+            if per_session > 0 and used_by_this_client >= per_session:
+                raise QuestionLimit(
+                    f"This session has used all {per_session} questions. "
+                    "Load another video to keep chatting."
+                )
+            total = self.cfg.max_questions_total
+            if total > 0 and self.total_questions >= total:
+                raise DemoQuestionLimit(
+                    "The public demo has reached its question budget for now. "
+                    "Please try again later."
+                )
+            # Count before the call: a quota/network failure still consumed a request.
+            session.question_counts[client_id] = used_by_this_client + 1
+            session.question_counts.move_to_end(client_id)
+            while len(session.question_counts) > MAX_CLIENTS_PER_VIDEO:
+                session.question_counts.popitem(last=False)
+            session.questions_used += 1
+            self.total_questions += 1
 
+        with session.gate:
             result = session.rag.ask(question, history=history)
 
         session.last_used = time.time()
@@ -461,7 +423,8 @@ def render_answer(result: RagResult, video_id: str, *, show_metrics: bool = Fals
         if not 1 <= index <= len(docs):
             return match.group(0)
         metadata = getattr(docs[index - 1], "metadata", {}) or {}
-        return f"[{index}]({timestamp_url(video_id, metadata.get('start_s'))})"
+        url = timestamp_url(video_id, metadata.get('start_s'))
+        return "[\\[" + str(index) + "\\]](" + url + ")"          # markdown for a clickable "[n]"
 
     answer = re.sub(r"\[(\d+)\]", link_marker, answer)
     text = answer + render_sources(result, video_id)

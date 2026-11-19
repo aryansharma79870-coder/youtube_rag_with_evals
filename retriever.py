@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 import re
+import threading
 from collections import Counter, defaultdict
 
 from langchain_core.documents import Document
@@ -109,11 +110,21 @@ class CrossEncoderReranker:
         self._load()
         return self.active
 
+    # One loaded model per model name per process, shared by every reranker instance (and so by
+    # every indexed video / session). Instances stay cheap; the ~90 MB model is loaded once.
+    _MODELS: dict = {}
+    _MODELS_LOCK = threading.Lock()
+    _PREDICT_LOCK = threading.Lock()
+
     def _load(self):
         if self._model is None and not self._failed:
             try:
-                from sentence_transformers import CrossEncoder
-                self._model = CrossEncoder(self.model_name)
+                with self._MODELS_LOCK:
+                    model = self._MODELS.get(self.model_name)
+                    if model is None:
+                        from sentence_transformers import CrossEncoder
+                        model = self._MODELS[self.model_name] = CrossEncoder(self.model_name)
+                self._model = model
                 self.status = "ready"
             except Exception as exc:  # noqa: BLE001
                 self._failed = True
@@ -129,7 +140,8 @@ class CrossEncoderReranker:
         model = self._load()
         if model is None:
             return docs[:top_k]
-        scores = model.predict([(query, d.page_content) for d in docs])
+        with self._PREDICT_LOCK:
+            scores = model.predict([(query, d.page_content) for d in docs])
         ranked = sorted(zip(docs, scores), key=lambda x: -float(x[1]))[:top_k]
         out = []
         for doc, score in ranked:

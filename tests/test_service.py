@@ -250,8 +250,8 @@ def test_render_answer_turns_citations_into_timestamp_links():
     docs = [source_doc("AlphaFold predicts protein structures.", 83),
             source_doc("It was created by DeepMind.", 200)]
     rendered = render_answer(result("AlphaFold predicts structures [1]. DeepMind made it [2].", docs, [1, 2]), VIDEO_ID)
-    assert f"[1](https://youtu.be/{VIDEO_ID}?t=83)" in rendered
-    assert f"[2](https://youtu.be/{VIDEO_ID}?t=200)" in rendered
+    assert "[\\[1\\]](https://youtu.be/" + VIDEO_ID + "?t=83)" in rendered
+    assert "[\\[2\\]](https://youtu.be/" + VIDEO_ID + "?t=200)" in rendered
     assert "**Sources**" in rendered
     assert f"[01:23](https://youtu.be/{VIDEO_ID}?t=83)" in rendered
     assert "AlphaFold predicts protein structures." in rendered
@@ -327,7 +327,8 @@ def test_gradio_handlers_load_ask_and_clear(monkeypatch):
 
     url, status, chat, question, _, _, video_id, client_id = handlers["load_video"](URL, "")
     assert url == URL and video_id == VIDEO_ID and client_id
-    assert "Ready" in status and chat == [] and question == ""
+    assert "Ready" in status and chat == []
+    assert question["interactive"] is True      # C1: the box must be enabled by a gr.update
 
     chat, question, status = handlers["ask_video"](
         "What is this about?", [], video_id, client_id
@@ -342,3 +343,39 @@ def test_gradio_handlers_load_ask_and_clear(monkeypatch):
     assert url == "" and chat == [] and video_id == ""
     assert same_client == client_id
     assert len(cache) == 1          # the shared index is not dropped for other visitors
+
+
+def test_questions_about_one_video_run_concurrently_but_stay_counted():
+    """M3: the per-video lock must not be held across the (slow) LLM call."""
+    import threading
+    started, release = threading.Event(), threading.Event()
+    inside = []
+
+    class SlowRAG(FakeRAG):
+        def ask(self, question, history=None):
+            inside.append(question)
+            if len(inside) == 2:
+                started.set()
+            release.wait(5)
+            return super().ask(question, history)
+
+    cache = SessionCache(config=AppConfig(), factory=lambda url: SlowRAG(),
+                         transcript_loader=lambda url: [transcript_doc()])
+    cache.get(URL)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(cache.ask, VIDEO_ID, f"q{i}", client_id=f"c{i}") for i in range(2)]
+        assert started.wait(5), "second question was serialized behind the first"
+        release.set()
+        [f.result() for f in futures]
+    assert cache.total_questions == 2
+    assert cache.get_by_id(VIDEO_ID).questions_used == 2
+
+
+def test_browser_client_id_is_persisted_across_refresh(monkeypatch):
+    pytest.importorskip("gradio")
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    import gradio as gr
+    import app
+    demo = app.build_demo(SessionCache(config=AppConfig(), factory=lambda u: FakeRAG(),
+                                       transcript_loader=lambda u: [transcript_doc()]))
+    assert any(isinstance(b, gr.BrowserState) for b in demo.blocks.values())
