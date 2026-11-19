@@ -1,88 +1,132 @@
-"""
-agent_tools.py
-==============
-Tool palette used by the agentic planner.  Each function is a self-contained
-tool whose docstring acts as the tool description fed to the LLM.
+"""Tool palette for the agent and the Studio features (study guide, quiz, compare).
 
-All corpus-dependent tools accept `corpus` as the first argument so they
-remain stateless and easy to test with any VideoCorpus instance.
-"""
+Contract (important): a tool either returns real content or raises :class:`ToolError`.
+It never returns an error message disguised as content, so callers can never cache a failure
+as if it were a study guide or hand it to the synthesiser as evidence.
 
+All corpus-dependent tools take ``corpus`` first and an explicit ``video_ids`` scope, so access
+control stays in the caller (the library service), never in a UI filter.
+"""
 from __future__ import annotations
 
+import json
+import math
 import re
-import time
+import sys
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from typing import TYPE_CHECKING
+from dataclasses import asdict, dataclass, field
+from typing import Sequence
 
-from llm import get_llm, invoke_with_retry
-from ingestion import get_transcript
+from errors import UserFacingError
+from llm import get_llm, invoke_with_retry, message_text
 
-if TYPE_CHECKING:
-    from corpus import VideoCorpus
+MAX_SECTION_CHARS = 12_000       # ~3k tokens per LLM call
+MAX_SECTIONS = 8                 # bounds LLM calls per study guide / quiz
+
+
+class ToolError(UserFacingError):
+    """A tool could not produce a result. The message is safe to show to the user."""
 
 
 # ---------------------------------------------------------------------------
-# Private helper
+# Helpers
 # ---------------------------------------------------------------------------
 
 def _fmt_clock(s: float) -> str:
-    """Format *s* seconds as ``mm:ss`` or ``h:mm:ss``."""
-    s = int(s)
+    s = max(0, int(s))
     h, rem = divmod(s, 3600)
     m, sec = divmod(rem, 60)
-    if h:
-        return f"{h}:{m:02d}:{sec:02d}"
-    return f"{m:02d}:{sec:02d}"
+    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m:02d}:{sec:02d}"
+
+
+def _llm_or_default(llm):
+    if llm is not None:
+        return llm
+    try:
+        return get_llm()
+    except Exception as exc:  # noqa: BLE001
+        raise ToolError(f"The language model is not available: {type(exc).__name__}") from exc
+
+
+def _ask(llm, prompt: str, deadline: float | None = None) -> str:
+    try:
+        text = message_text(invoke_with_retry(llm, prompt, deadline=deadline, verbose=False)).strip()
+    except Exception as exc:  # noqa: BLE001
+        raise ToolError(f"The language model call failed ({type(exc).__name__}).") from exc
+    if not text:
+        raise ToolError("The language model returned an empty response.")
+    return text
+
+
+def split_transcript(lines: Sequence[str], max_chars: int = MAX_SECTION_CHARS,
+                     max_sections: int = MAX_SECTIONS) -> list[str]:
+    """Group timed transcript lines into <= ``max_sections`` contiguous sections.
+
+    Covers the *whole* transcript: the section size grows when the video is long, instead of
+    silently dropping everything after the first few thousand characters.
+    """
+    lines = [ln for ln in lines if ln and ln.strip()]
+    total = sum(len(ln) + 1 for ln in lines)
+    if not lines:
+        return []
+    budget = max(max_chars, math.ceil(total / max_sections))
+    sections, cur, size = [], [], 0
+    for ln in lines:
+        if cur and size + len(ln) + 1 > budget:
+            sections.append("\n".join(cur))
+            cur, size = [], 0
+        cur.append(ln)
+        size += len(ln) + 1
+    if cur:
+        sections.append("\n".join(cur))
+    return sections
+
+
+def _timed_lines(corpus, video_id: str) -> list[str]:
+    try:
+        blocks = corpus.timed_transcript(video_id)
+    except KeyError as exc:
+        raise ToolError(f"Video {video_id} is not in your library.") from exc
+    except Exception as exc:  # noqa: BLE001
+        raise ToolError(f"Could not load the transcript for {video_id}: {exc}") from exc
+    lines = [f"[{_fmt_clock(t)}] {text}" for t, text in blocks if text and text.strip()]
+    if not lines:
+        raise ToolError(f"The transcript for {video_id} is empty.")
+    return lines
 
 
 # ---------------------------------------------------------------------------
 # 1. search_corpus_tool
 # ---------------------------------------------------------------------------
 
-def search_corpus_tool(
-    corpus,
-    query: str,
-    k: int = 6,
-    video_ids: list[str] | None = None,
-) -> str:
-    """Search the video corpus for passages relevant to *query*.
+def search_corpus_tool(corpus, query: str, k: int = 6,
+                       video_ids: Sequence[str] | None = None) -> str:
+    """Search the given videos for passages relevant to *query*.
 
-    Searches all indexed videos (or the subset in *video_ids*) using hybrid
-    retrieval + reciprocal rank fusion and returns the top-k diverse excerpts
-    formatted with citations.
-
-    Args:
-        corpus: A ``VideoCorpus`` instance holding the indexed videos.
-        query:  The search query string.
-        k:      Maximum number of results to return (default 6).
-        video_ids: Optional list of video IDs to restrict the search to.
-
-    Returns:
-        A human-readable string with one block per result:
-        ``[Video: <title> - <mm:ss>]\\n<excerpt>\\n``
-        or an error message if the search fails.
+    ``video_ids`` is required: it is the caller's authorised scope. An empty scope yields a
+    "no results" message, never an unrestricted search.
     """
+    if video_ids is None:
+        raise ToolError("search_corpus needs an explicit video scope.")
+    if not (query or "").strip():
+        raise ToolError("Enter something to search for.")
     try:
-        hits = corpus.search(query, k=k, video_ids=video_ids)
+        hits = corpus.search(query, k=int(k), video_ids=list(video_ids))
     except Exception as exc:  # noqa: BLE001
-        return f"Corpus search error: {exc}"
-
+        raise ToolError(f"Search failed: {exc}") from exc
     if not hits:
-        return "No results found in the corpus for that query."
+        return "No results found in your library for that query."
 
-    parts: list[str] = []
+    parts = []
     for hit in hits:
-        doc = hit.doc
-        meta = doc.metadata or {}
-        title = hit.video_title or hit.video_id
-        start_s = meta.get("start_s", meta.get("start", 0))
-        clock = _fmt_clock(float(start_s))
-        excerpt = doc.page_content.strip()
-        parts.append(f"[Video: {title} - {clock}]\n{excerpt}\n")
-
+        meta = hit.doc.metadata or {}
+        start_s = meta.get("start_s", 0) or 0
+        parts.append(
+            f"[Video: {hit.video_title} - {_fmt_clock(float(start_s))} | {hit.video_id}]\n"
+            f"{hit.doc.page_content.strip()}\n"
+        )
     return "\n".join(parts)
 
 
@@ -90,84 +134,58 @@ def search_corpus_tool(
 # 2. get_transcript_window_tool
 # ---------------------------------------------------------------------------
 
-def get_transcript_window_tool(
-    corpus,
-    video_id: str,
-    start_s: float,
-    end_s: float,
-) -> str:
-    """Retrieve the spoken words from a specific time window of a video.
-
-    Uses the corpus's ``get_window`` method to extract the verbatim transcript
-    text between *start_s* and *end_s*.
-
-    Args:
-        corpus:   A ``VideoCorpus`` instance.
-        video_id: The YouTube video ID.
-        start_s:  Window start in seconds.
-        end_s:    Window end in seconds.
-
-    Returns:
-        A string with a header and the transcript text:
-        ``[<video_id> - <mm:ss> to <mm:ss>]\\n<text>``
-        or an error message.
-    """
+def get_transcript_window_tool(corpus, video_id: str, start_s: float, end_s: float,
+                               video_ids: Sequence[str] | None = None) -> str:
+    if video_ids is not None and video_id not in video_ids:
+        raise ToolError(f"Video {video_id} is not in your library.")
     try:
-        text = corpus.get_window(video_id, start_s, end_s)
+        text = corpus.get_window(video_id, float(start_s), float(end_s))
+    except KeyError as exc:
+        raise ToolError(f"Video {video_id} is not in your library.") from exc
     except Exception as exc:  # noqa: BLE001
-        return f"Transcript window error: {exc}"
-
-    header = f"[{video_id} - {_fmt_clock(start_s)} to {_fmt_clock(end_s)}]"
-    return f"{header}\n{text}"
+        raise ToolError(f"Could not read the transcript window: {exc}") from exc
+    if not text.strip():
+        raise ToolError("No transcript text falls inside that time window.")
+    return f"[{video_id} - {_fmt_clock(start_s)} to {_fmt_clock(end_s)}]\n{text}"
 
 
 # ---------------------------------------------------------------------------
 # 3. web_search_tool
 # ---------------------------------------------------------------------------
 
-def web_search_tool(query: str, max_results: int = 3) -> str:
-    """Search the web using DuckDuckGo and return a brief formatted summary.
-
-    Uses the ``duckduckgo_search`` library.  Returns up to 3 results with
-    title, snippet (truncated to 400 characters), and URL.
-
-    Args:
-        query:       The search query.
-        max_results: Maximum results to fetch (capped at 3).
-
-    Returns:
-        Formatted results:
-        ``[Web: <title>]\\n<snippet>\\nURL: <url>\\n``
-        or an error/unavailability message.
-    """
+def _ddgs_class():
     try:
-        from duckduckgo_search import DDGS  # type: ignore[import]
+        from ddgs import DDGS  # type: ignore[import]  # successor package
+        return DDGS
     except ImportError:
-        return "Web search unavailable: install duckduckgo-search"
-
-    max_results = min(int(max_results), 3)
-
+        pass
     try:
-        results = []
+        from duckduckgo_search import DDGS  # type: ignore[import]  # legacy package
+        return DDGS
+    except ImportError as exc:
+        raise ToolError("Web search is unavailable: install the 'ddgs' package.") from exc
+
+
+def web_search_tool(query: str, max_results: int = 3) -> str:
+    """Search the web (DuckDuckGo). Raises ToolError on failure; an empty result is a valid answer."""
+    if not (query or "").strip():
+        raise ToolError("Enter something to search for.")
+    DDGS = _ddgs_class()
+    max_results = max(1, min(int(max_results), 5))
+    try:
         with DDGS() as ddgs:
-            for r in ddgs.text(query, max_results=max_results):
-                results.append(r)
-                if len(results) >= max_results:
-                    break
-
-        if not results:
-            return "Web search returned no results."
-
-        parts: list[str] = []
-        for r in results:
-            title = r.get("title", "No title")
-            snippet = (r.get("body") or r.get("snippet") or "")[:400]
-            url = r.get("href") or r.get("url", "")
-            parts.append(f"[Web: {title}]\n{snippet}\nURL: {url}\n")
-        return "\n".join(parts)
-
+            results = list(ddgs.text(query, max_results=max_results))[:max_results]
     except Exception as exc:  # noqa: BLE001
-        return f"Web search failed: {exc}"
+        raise ToolError(f"Web search failed ({type(exc).__name__}).") from exc
+    if not results:
+        return "Web search returned no results."
+    parts = []
+    for r in results:
+        title = r.get("title", "No title")
+        snippet = (r.get("body") or r.get("snippet") or "")[:400]
+        url = r.get("href") or r.get("url", "")
+        parts.append(f"[Web: {url}]\n{title}\n{snippet}\n")
+    return "\n".join(parts)
 
 
 # ---------------------------------------------------------------------------
@@ -175,289 +193,237 @@ def web_search_tool(query: str, max_results: int = 3) -> str:
 # ---------------------------------------------------------------------------
 
 def arxiv_search_tool(query: str, max_results: int = 2) -> str:
-    """Search ArXiv for academic papers matching *query*.
-
-    Queries the ArXiv Atom API and parses the XML response.
-
-    Args:
-        query:       The search query (terms are matched against all fields).
-        max_results: Maximum number of papers to return (default 2).
-
-    Returns:
-        Formatted results:
-        ``[ArXiv: <title>]\\nAuthors: <authors>\\nAbstract: <abstract>\\nURL: <link>\\n``
-        or an error message.
-    """
-    _NS = "http://www.w3.org/2005/Atom"
-
+    if not (query or "").strip():
+        raise ToolError("Enter something to search for.")
+    ns = "http://www.w3.org/2005/Atom"
+    url = ("https://export.arxiv.org/api/query"
+           f"?search_query=all:{urllib.parse.quote(query)}&max_results={max(1, min(int(max_results), 5))}")
     try:
-        encoded_query = urllib.parse.quote(query)
-        url = (
-            f"http://export.arxiv.org/api/query"
-            f"?search_query=all:{encoded_query}"
-            f"&max_results={int(max_results)}"
-        )
-        with urllib.request.urlopen(url, timeout=15) as resp:  # noqa: S310
-            xml_bytes = resp.read()
-
-        root = ET.fromstring(xml_bytes)
-        entries = root.findall(f"{{{_NS}}}entry")
-
-        if not entries:
-            return "ArXiv search returned no results."
-
-        parts: list[str] = []
-        for entry in entries:
-            title_el = entry.find(f"{{{_NS}}}title")
-            title = (title_el.text or "").strip() if title_el is not None else "No title"
-
-            abstract_el = entry.find(f"{{{_NS}}}summary")
-            abstract = (abstract_el.text or "").strip() if abstract_el is not None else ""
-            abstract = re.sub(r"\s+", " ", abstract)[:500]
-
-            authors = []
-            for author_el in entry.findall(f"{{{_NS}}}author"):
-                name_el = author_el.find(f"{{{_NS}}}name")
-                if name_el is not None and name_el.text:
-                    authors.append(name_el.text.strip())
-            authors_str = ", ".join(authors) if authors else "Unknown"
-
-            link = ""
-            for link_el in entry.findall(f"{{{_NS}}}link"):
-                if link_el.get("rel") == "alternate":
-                    link = link_el.get("href", "")
-                    break
-            if not link:
-                id_el = entry.find(f"{{{_NS}}}id")
-                link = (id_el.text or "").strip() if id_el is not None else ""
-
-            parts.append(
-                f"[ArXiv: {title}]\n"
-                f"Authors: {authors_str}\n"
-                f"Abstract: {abstract}\n"
-                f"URL: {link}\n"
-            )
-
-        return "\n".join(parts)
-
+        with urllib.request.urlopen(url, timeout=15) as resp:  # noqa: S310 - fixed https host
+            root = ET.fromstring(resp.read())
     except Exception as exc:  # noqa: BLE001
-        return f"ArXiv search failed: {exc}"
+        raise ToolError(f"ArXiv search failed ({type(exc).__name__}).") from exc
+
+    entries = root.findall(f"{{{ns}}}entry")
+    if not entries:
+        return "ArXiv search returned no results."
+    parts = []
+    for entry in entries:
+        def text_of(tag):
+            el = entry.find(f"{{{ns}}}{tag}")
+            return re.sub(r"\s+", " ", (el.text or "")).strip() if el is not None else ""
+
+        authors = [a.text.strip() for a in entry.findall(f"{{{ns}}}author/{{{ns}}}name") if a.text]
+        link = next((l.get("href", "") for l in entry.findall(f"{{{ns}}}link")
+                     if l.get("rel") == "alternate"), "") or text_of("id")
+        parts.append(f"[ArXiv: {text_of('title')}]\nAuthors: {', '.join(authors) or 'Unknown'}\n"
+                     f"Abstract: {text_of('summary')[:500]}\nURL: {link}\n")
+    return "\n".join(parts)
 
 
 # ---------------------------------------------------------------------------
-# 5. generate_study_guide_tool
+# 5. Study guide (full transcript, map-reduce)
 # ---------------------------------------------------------------------------
 
-def generate_study_guide_tool(corpus, video_id: str, llm=None) -> str:
-    """Generate a structured study guide for a video.
+def generate_study_guide_tool(corpus, video_id: str, llm=None,
+                              video_ids: Sequence[str] | None = None,
+                              deadline: float | None = None) -> str:
+    """Study guide covering the *entire* transcript. Raises ToolError; never returns an error string."""
+    if video_ids is not None and video_id not in video_ids:
+        raise ToolError(f"Video {video_id} is not in your library.")
+    sections = split_transcript(_timed_lines(corpus, video_id))
+    llm = _llm_or_default(llm)
 
-    Retrieves the full transcript of *video_id* and asks the LLM to produce a
-    markdown study guide covering: TL;DR, Core Concepts, Methodology /
-    Architecture, Formulas / Code Snippets, and Exam / Interview Questions.
+    if len(sections) == 1:
+        notes_block = sections[0]
+    else:
+        notes = []
+        for i, section in enumerate(sections, 1):
+            notes.append(f"### Part {i}/{len(sections)}\n" + _ask(
+                llm,
+                "Extract detailed study notes from this part of a video transcript. Keep concepts, "
+                "definitions, numbers, formulas and the [mm:ss] timestamp where each appears. "
+                "Use only the transcript.\n\nTranscript part:\n" + section, deadline))
+        notes_block = "\n\n".join(notes)
 
-    Args:
-        corpus:   A ``VideoCorpus`` instance.
-        video_id: The YouTube video ID whose content to summarise.
-        llm:      Optional LLM client; a default is loaded via ``get_llm()``
-                  if not provided.
+    return _ask(
+        llm,
+        "You are an expert educator. From the material below (a video transcript or notes covering the "
+        "WHOLE video) write a Study Guide in Markdown with sections:\n"
+        "1) TL;DR (3 sentences)\n2) Core Concepts & Definitions (bullets, with [mm:ss] timestamps)\n"
+        "3) Key Methodology / Architecture Steps\n4) Important Formulas / Code Snippets (say 'none' if absent)\n"
+        "5) Likely Exam/Interview Questions\nUse only the material; do not invent facts.\n\n"
+        f"Material:\n{notes_block}", deadline)
 
-    Returns:
-        The study guide as a markdown string, or an error message.
-    """
-    # --- get transcript ---
+
+# ---------------------------------------------------------------------------
+# 6. Quiz (structured, validated)
+# ---------------------------------------------------------------------------
+
+@dataclass
+class QuizQuestion:
+    question: str
+    options: dict[str, str]
+    correct: str
+    explanation: str
+
+    def valid(self) -> bool:
+        return (bool(self.question.strip()) and sorted(self.options) == ["A", "B", "C", "D"]
+                and all(v.strip() for v in self.options.values())
+                and self.correct in self.options and bool(self.explanation.strip()))
+
+
+_Q_RE = re.compile(r"^\s*Q\d*[:.)]\s*(.+)$", re.I)
+_OPT_RE = re.compile(r"^\s*([A-D])[).:]\s*(.+)$")
+_CORRECT_RE = re.compile(r"^\s*Correct(?: answer)?\s*[:\-]\s*\(?([A-D])\)?", re.I)
+_EXPL_RE = re.compile(r"^\s*Explanation\s*[:\-]\s*(.*)$", re.I)
+
+
+def parse_quiz(text: str) -> list[QuizQuestion]:
+    """Parse the strict Q/A/B/C/D/Correct/Explanation format; drops malformed questions."""
+    out: list[QuizQuestion] = []
+    cur: dict | None = None
+    last = None
+
+    def flush():
+        nonlocal cur
+        if cur:
+            q = QuizQuestion(cur["q"], cur["opts"], cur.get("correct", ""), cur.get("expl", "").strip())
+            if q.valid():
+                out.append(q)
+        cur = None
+
+    for raw in (text or "").splitlines():
+        line = raw.strip().lstrip("*# ").replace("**", "")
+        if not line:
+            continue
+        if (m := _Q_RE.match(line)):
+            flush()
+            cur, last = {"q": m.group(1).strip(), "opts": {}}, "q"
+        elif cur is None:
+            continue
+        elif (m := _OPT_RE.match(line)):
+            cur["opts"][m.group(1)] = m.group(2).strip()
+            last = "opt"
+        elif (m := _CORRECT_RE.match(line)):
+            cur["correct"] = m.group(1).upper()
+            last = "correct"
+        elif (m := _EXPL_RE.match(line)):
+            cur["expl"] = m.group(1)
+            last = "expl"
+        elif last == "expl":
+            cur["expl"] += " " + line
+    flush()
+    return out
+
+
+def render_quiz(questions: Sequence[QuizQuestion], reveal: bool = True) -> str:
+    blocks = []
+    for i, q in enumerate(questions, 1):
+        lines = [f"**Q{i}. {q.question}**", ""]
+        lines += [f"- **{k})** {v}" for k, v in sorted(q.options.items())]
+        if reveal:
+            lines += ["", f"**Answer: {q.correct}** — {q.explanation}"]
+        blocks.append("\n".join(lines))
+    return "\n\n---\n\n".join(blocks)
+
+
+def quiz_to_json(questions: Sequence[QuizQuestion]) -> str:
+    return json.dumps([asdict(q) for q in questions], ensure_ascii=False)
+
+
+def quiz_from_json(raw: str) -> list[QuizQuestion]:
     try:
-        transcript = corpus.get_window(video_id, 0, 999_999)
-    except Exception:  # noqa: BLE001
-        try:
-            meta = get_transcript(video_id)
-            if isinstance(meta, dict):
-                segs = meta.get("segments", [])
-                transcript = " ".join(s.get("text", "") for s in segs)
-            else:
-                transcript = str(meta)
-        except Exception as exc2:  # noqa: BLE001
-            return f"Could not retrieve transcript for {video_id}: {exc2}"
-
-    if not transcript or not transcript.strip():
-        return f"Transcript for {video_id} is empty; cannot generate study guide."
-
-    if llm is None:
-        try:
-            llm = get_llm()
-        except Exception as exc:  # noqa: BLE001
-            return f"LLM initialisation failed: {exc}"
-
-    prompt = (
-        "You are an expert educator. Given the YouTube transcript below, generate a "
-        "detailed Study Guide with sections:\n"
-        "1) TL;DR (3 sentences)\n"
-        "2) Core Concepts & Definitions (bullet points with timestamps if present)\n"
-        "3) Key Methodology / Architecture Steps\n"
-        "4) Important Formulas / Code Snippets\n"
-        "5) Likely Exam/Interview Questions\n\n"
-        f"Transcript:\n{transcript[:8000]}"
-    )
-
-    try:
-        response = invoke_with_retry(llm, prompt)
-        if hasattr(response, "content"):
-            return response.content
-        return str(response)
-    except Exception as exc:  # noqa: BLE001
-        return f"Study guide generation failed: {exc}"
+        return [QuizQuestion(**d) for d in json.loads(raw)]
+    except (TypeError, ValueError, KeyError):
+        return []
 
 
-# ---------------------------------------------------------------------------
-# 6. generate_quiz_tool
-# ---------------------------------------------------------------------------
+def generate_quiz(corpus, video_id: str, topic: str = "", n_questions: int = 5, llm=None,
+                  video_ids: Sequence[str] | None = None,
+                  deadline: float | None = None) -> list[QuizQuestion]:
+    """Questions drawn from the whole transcript. Raises ToolError unless valid MCQs were produced."""
+    if video_ids is not None and video_id not in video_ids:
+        raise ToolError(f"Video {video_id} is not in your library.")
+    n_questions = max(1, min(int(n_questions), 20))
+    sections = split_transcript(_timed_lines(corpus, video_id))
+    llm = _llm_or_default(llm)
+    per_section = max(1, math.ceil(n_questions / len(sections)))
+    topic_clause = f" Focus on: {topic}." if topic.strip() else ""
 
-def generate_quiz_tool(
-    corpus,
-    video_id: str,
-    topic: str = "",
-    n_questions: int = 5,
-    llm=None,
-) -> str:
-    """Generate a multiple-choice active recall quiz from a video transcript.
+    # Spread the questions over the whole video: with fewer questions than sections, take evenly
+    # spaced sections (first..last) instead of stopping after the first few.
+    if n_questions < len(sections):
+        step = (len(sections) - 1) / max(1, n_questions - 1)
+        chosen = [sections[round(i * step)] for i in range(n_questions)] if n_questions > 1 else [sections[0]]
+    else:
+        chosen = sections
 
-    Args:
-        corpus:      A ``VideoCorpus`` instance.
-        video_id:    The YouTube video ID.
-        topic:       Optional topic to focus the questions on.
-        n_questions: Number of questions to generate (default 5).
-        llm:         Optional LLM client.
+    questions: list[QuizQuestion] = []
+    for section in chosen:
+        if len(questions) >= n_questions:
+            break
+        prompt = (
+            f"Write {per_section} multiple-choice active-recall question(s) from this part of a video "
+            f"transcript.{topic_clause} Use only the transcript. Format each EXACTLY as:\n"
+            "Q1: <question>\nA) <option>\nB) <option>\nC) <option>\nD) <option>\nCorrect: <letter>\n"
+            "Explanation: <why, citing the [mm:ss] timestamp>\n\nTranscript:\n" + section)
+        parsed = parse_quiz(_ask(llm, prompt, deadline))
+        if not parsed:  # one stricter retry for malformed output
+            parsed = parse_quiz(_ask(llm, prompt + "\n\nReturn ONLY questions in the exact format.", deadline))
+        questions.extend(parsed)
 
-    Returns:
-        A string containing the quiz questions in the format:
-        ``Q1: ...\\nA) ...\\nB) ...\\nC) ...\\nD) ...\\nCorrect: X\\nExplanation: ...``
-        or an error message.
-    """
-    # --- get transcript ---
-    try:
-        transcript = corpus.get_window(video_id, 0, 999_999)
-    except Exception:  # noqa: BLE001
-        try:
-            meta = get_transcript(video_id)
-            if isinstance(meta, dict):
-                segs = meta.get("segments", [])
-                transcript = " ".join(s.get("text", "") for s in segs)
-            else:
-                transcript = str(meta)
-        except Exception as exc2:  # noqa: BLE001
-            return f"Could not retrieve transcript for {video_id}: {exc2}"
+    if not questions:
+        raise ToolError("The model did not return any valid quiz questions. Please try again.")
+    return questions[:n_questions]
 
-    if not transcript or not transcript.strip():
-        return f"Transcript for {video_id} is empty; cannot generate quiz."
 
-    if llm is None:
-        try:
-            llm = get_llm()
-        except Exception as exc:  # noqa: BLE001
-            return f"LLM initialisation failed: {exc}"
-
-    topic_clause = f" about: {topic}" if topic else ""
-    prompt = (
-        f"Generate {n_questions} multiple-choice active recall questions{topic_clause}.\n"
-        "Format each question exactly as:\n"
-        "Q1: <question>\n"
-        "A) <option>\n"
-        "B) <option>\n"
-        "C) <option>\n"
-        "D) <option>\n"
-        "Correct: <letter>\n"
-        "Explanation: <explanation> (cite timestamp if possible)\n\n"
-        f"Transcript:\n{transcript[:8000]}"
-    )
-
-    try:
-        response = invoke_with_retry(llm, prompt)
-        if hasattr(response, "content"):
-            return response.content
-        return str(response)
-    except Exception as exc:  # noqa: BLE001
-        return f"Quiz generation failed: {exc}"
+def generate_quiz_tool(corpus, video_id: str, topic: str = "", n_questions: int = 5, llm=None,
+                       video_ids: Sequence[str] | None = None, deadline: float | None = None) -> str:
+    return render_quiz(generate_quiz(corpus, video_id, topic, n_questions, llm, video_ids, deadline))
 
 
 # ---------------------------------------------------------------------------
-# 7. compare_videos_tool
+# 7. Compare
 # ---------------------------------------------------------------------------
 
-def compare_videos_tool(
-    corpus,
-    topic: str,
-    video_id_a: str = "",
-    video_id_b: str = "",
-    video_ids: list[str] | None = None,
-    llm=None,
-) -> str:
-    """Compare how two videos explain a given topic.
+def compare_videos_tool(corpus, topic: str, video_id_a: str = "", video_id_b: str = "",
+                        video_ids: Sequence[str] | None = None, llm=None,
+                        scope: Sequence[str] | None = None, deadline: float | None = None) -> str:
+    """Compare two videos on a topic, with numbered, attributable evidence from each.
 
-    Retrieves relevant excerpts from each video via corpus search, then asks
-    the LLM to produce a structured comparison covering agreements, differences,
-    unique insights, and contradictions.
-
-    Args:
-        corpus:     A ``VideoCorpus`` instance.
-        topic:      The topic or concept to compare.
-        video_id_a: YouTube video ID of the first video (optional if video_ids given).
-        video_id_b: YouTube video ID of the second video (optional if video_ids given).
-        video_ids:  Optional list of video IDs (takes first two).
-        llm:        Optional LLM client.
-
-    Returns:
-        A markdown string with the comparison, or an error message.
+    ``video_ids`` keeps its old meaning (the two videos to compare); ``scope`` is the caller's
+    authorised library and is what access is checked against.
     """
     if video_ids and len(video_ids) >= 2:
         video_id_a = video_id_a or video_ids[0]
         video_id_b = video_id_b or video_ids[1]
+    if not video_id_a or not video_id_b or video_id_a == video_id_b:
+        raise ToolError("Pick two different videos to compare.")
+    if not (topic or "").strip():
+        raise ToolError("Enter a topic to compare.")
+    for vid in (video_id_a, video_id_b):
+        if scope is not None and vid not in scope:
+            raise ToolError(f"Video {vid} is not in your library.")
 
-    if not video_id_a or not video_id_b:
-        return "Comparison requires two video IDs (video_id_a and video_id_b)."
-    def _search_one(vid: str) -> tuple[str, list]:
-        """Return (title, hits) for a single video."""
+    evidence, labels = [], {}
+    for tag, vid in (("A", video_id_a), ("B", video_id_b)):
         try:
             hits = corpus.search(topic, k=4, video_ids=[vid])
-            title = hits[0].video_title if hits else vid
-            return title, hits
-        except Exception:  # noqa: BLE001
-            return vid, []
-
-    title_a, hits_a = _search_one(video_id_a)
-    title_b, hits_b = _search_one(video_id_b)
-
-    def _fmt_hits(hits) -> str:
-        parts = []
-        for h in hits:
-            meta = h.doc.metadata or {}
-            start_s = meta.get("start_s", meta.get("start", 0))
-            clock = _fmt_clock(float(start_s))
-            parts.append(f"  [{clock}] {h.doc.page_content.strip()}")
-        return "\n".join(parts) if parts else "  (no relevant excerpts found)"
-
-    excerpts_a = _fmt_hits(hits_a)
-    excerpts_b = _fmt_hits(hits_b)
-
-    if llm is None:
-        try:
-            llm = get_llm()
         except Exception as exc:  # noqa: BLE001
-            return f"LLM initialisation failed: {exc}"
+            raise ToolError(f"Could not search video {vid}: {exc}") from exc
+        if not hits:
+            raise ToolError(f"No passages about '{topic}' were found in video {vid}.")
+        labels[tag] = hits[0].video_title
+        for h in hits:
+            start = (h.doc.metadata or {}).get("start_s", 0) or 0
+            evidence.append(f"[{tag} {_fmt_clock(float(start))}] {h.doc.page_content.strip()}")
 
-    prompt = (
-        f"Compare how **{title_a}** and **{title_b}** explain '{topic}'.\n\n"
-        f"### Excerpts from Video A — {title_a}:\n{excerpts_a}\n\n"
-        f"### Excerpts from Video B — {title_b}:\n{excerpts_b}\n\n"
-        "Produce a structured markdown comparison with these sections:\n"
-        "1. **Agreements** – points both videos agree on\n"
-        "2. **Differences** – where their explanations diverge\n"
-        "3. **Unique insights from each** – what only Video A or only Video B covers\n"
-        "4. **Conflicts or contradictions** – any factual disagreements\n"
-    )
-
-    try:
-        response = invoke_with_retry(llm, prompt)
-        if hasattr(response, "content"):
-            return response.content
-        return str(response)
-    except Exception as exc:  # noqa: BLE001
-        return f"Video comparison failed: {exc}"
+    llm = _llm_or_default(llm)
+    return _ask(
+        llm,
+        f"Compare how Video A (\"{labels['A']}\") and Video B (\"{labels['B']}\") discuss '{topic}'. "
+        "Use ONLY the excerpts. Cite each claim with its tag, e.g. [A 03:12] or [B 10:45]. "
+        "If the excerpts do not support a point, do not make it.\n\nExcerpts:\n" + "\n\n".join(evidence) +
+        "\n\nWrite Markdown with sections: **Agreements**, **Differences**, **Unique insights from each**, "
+        "**Conflicts or contradictions** (write 'none found' when there are none).", deadline)
