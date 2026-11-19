@@ -84,7 +84,7 @@ _TOOL_ARGS: dict[str, tuple[str, ...]] = {
 
 class LearningAgent:
     _TOOL_DESCRIPTIONS: dict[str, str] = {
-        "search_corpus": "Search the user's videos for transcript passages. Args: query (str), k (int, optional).",
+        "search_corpus": "Search the user's own videos for transcript passages (prefer this for anything the videos say). Args: query (str), k (int, optional).",
         "get_transcript_window": "Exact transcript between two timestamps. Args: video_id (str), start_s (float), end_s (float).",
         "web_search": "Search the web. Args: query (str), max_results (int, optional).",
         "arxiv_search": "Search ArXiv papers. Args: query (str), max_results (int, optional).",
@@ -291,6 +291,17 @@ class LearningAgent:
         self._in_tok = self._out_tok = 0
         available = self._available_tools()
         calls: list[ToolCall] = []
+
+        # Library first: the user's own videos are the product's core evidence. This costs no LLM
+        # call, and it stops the planner from answering "what did X say in the video" from the web.
+        if self.allowed:
+            started = time.monotonic()
+            try:
+                result, ok = self._run_tool("search_corpus", {"query": question}), True
+            except ToolError as exc:
+                result, ok = str(exc), False
+            calls.append(ToolCall("search_corpus", {"query": question}, result,
+                                  round(time.monotonic() - started, 3), ok))
 
         plan = self._plan(question)
         for sub_task in plan:

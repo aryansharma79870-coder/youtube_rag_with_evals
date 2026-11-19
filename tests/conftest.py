@@ -3,6 +3,7 @@
 Nothing here needs a network, an API key or a model download.
 """
 import json
+import tempfile
 
 import pytest
 from langchain_core.messages import AIMessage
@@ -74,7 +75,10 @@ def transcripts(tmp_path, monkeypatch):
 
 
 def make_rag(url, retrieval_mode="hybrid"):
-    cfg = RagConfig(video_url=url, persist_directory=None, retrieval_mode=retrieval_mode,
+    # A private on-disk index per rag: the default in-memory Chroma client is shared process-wide,
+    # so same-named collections from different tests could interfere (intermittent empty results).
+    cfg = RagConfig(video_url=url, persist_directory=tempfile.mkdtemp(prefix="rag_test_"),
+                    retrieval_mode=retrieval_mode,
                     strategy="time_window", chunk_size=300, chunk_overlap=60, parent_size=900,
                     k=4, fetch_k=12)
     return YouTubeRAG(cfg, embeddings=HashEmbeddings(), llm=FnLLM())

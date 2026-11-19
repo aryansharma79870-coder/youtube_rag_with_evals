@@ -116,3 +116,25 @@ def test_empty_scope_blocks_corpus_tools(monkeypatch):
     result = agent.run("q")
     assert not called
     assert result.tool_calls[0].ok is False
+
+
+def test_library_is_searched_first_even_if_the_planner_picks_the_web(monkeypatch):
+    order = []
+    monkeypatch.setattr(agent_mod, "search_corpus_tool",
+                        lambda corpus, **kw: order.append("corpus") or "[Video: T - 00:05 | MINE0000001]\nevidence")
+    monkeypatch.setattr(agent_mod, "web_search_tool", lambda q, n=3: order.append("web") or "[Web: https://x.org]\nhit")
+    llm = ScriptedLLM(["1. look online", 'TOOL: web_search\nARGS: {"query": "x"}', "Answer."])
+    agent = LearningAgent(FakeCorpus(), AgentConfig(verbose=False), llm=llm, allowed_video_ids=["MINE0000001"])
+    result = agent.run("what did the CEO say in the video?")
+    assert order == ["corpus", "web"]
+    assert result.tool_calls[0].tool_name == "search_corpus" and result.tool_calls[0].ok
+    assert any(s["type"] == "video" and s["video_id"] == "MINE0000001" for s in result.sources)
+
+
+def test_library_first_search_respects_the_tool_budget(monkeypatch):
+    monkeypatch.setattr(agent_mod, "search_corpus_tool", lambda corpus, **kw: "hit")
+    plan = "\n".join(f"{i}. task {i}" for i in range(1, 5))
+    llm = ScriptedLLM([plan] + ['TOOL: search_corpus\nARGS: {"query": "x"}'] * 4 + ["done"])
+    agent = LearningAgent(FakeCorpus(), AgentConfig(verbose=False, max_tool_calls=2), llm=llm,
+                          allowed_video_ids=["MINE0000001"])
+    assert len(agent.run("q").tool_calls) == 2           # priming call counts toward the cap

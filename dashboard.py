@@ -12,6 +12,7 @@ Run::
 """
 from __future__ import annotations
 
+import functools
 import os
 import re
 import sys
@@ -59,9 +60,28 @@ ENTER_COMPONENTS = ["token", "auth_section", "main_section", "welcome", "auth_ms
 HISTORY_COMPONENTS = ["stats", "conv_dd", "research_dd", "quiz_dd", "guide_dd"]
 
 
+def never_raise(fn, n_outputs: int):
+    """Wrap a handler so user-facing failures become a warning toast plus "no change".
+
+    A handler that raises ``gr.Error`` aborts Gradio's event chain, so the "re-enable the button"
+    step after it never runs and the button stays stuck on "Working…". Returning normally keeps
+    the chain alive; the toast still tells the user what went wrong and no output is overwritten.
+    """
+    @functools.wraps(fn)
+    def wrapper(*args):
+        try:
+            return fn(*args)
+        except gr.Error as exc:
+            gr.Warning(str(getattr(exc, "message", exc)))
+            return tuple(gr.skip() for _ in range(n_outputs)) if n_outputs != 1 else gr.skip()
+    return wrapper
+
+
 class DashboardApp:
     def __init__(self, db: DB | None = None, corpus: VideoCorpus | None = None,
-                 auth: AuthManager | None = None, library: LibraryService | None = None) -> None:
+                 auth: AuthManager | None = None, library: LibraryService | None = None,
+                 warm_on_login: bool = True) -> None:
+        self.warm_on_login = warm_on_login
         self.db = db or (library.db if library else DB())
         self.corpus = corpus or (library.corpus if library else VideoCorpus(persist_directory=chroma_dir()))
         self.auth = auth or AuthManager()
@@ -98,7 +118,8 @@ class DashboardApp:
     def _enter(self, token: str, user: dict) -> tuple:
         # Warm this user's indexes in the background; asking also rehydrates lazily, so this is
         # only a latency optimisation, never a correctness requirement.
-        threading.Thread(target=self.library.rehydrate, args=(user["user_id"],), daemon=True).start()
+        if self.warm_on_login:
+            threading.Thread(target=self.library.rehydrate, args=(user["user_id"],), daemon=True).start()
         return (token, gr.update(visible=False), gr.update(visible=True),
                 f"**{user['username']}**", "", *self._lib_updates(user["user_id"]))
 
@@ -489,6 +510,7 @@ class DashboardApp:
             def guarded(button, fn, inputs, outputs, label="Working…", **kw):
                 """Disable ``button`` while ``fn`` runs and always re-enable it (even if fn errors)."""
                 original = button.value
+                fn = never_raise(fn, len(outputs))
                 button.click(lambda: gr.update(value=label, interactive=False), None, [button], queue=False
                              ).then(fn, inputs, outputs, **kw
                                     ).then(lambda: gr.update(value=original, interactive=True), None, [button],
@@ -601,6 +623,9 @@ footer { display: none !important; }
 .src-body em { color: var(--accent); font-style: normal; } .src-body span { color: var(--muted); }
 .empty-state { padding: 28px; text-align:center; color: var(--muted); border:1px dashed var(--line);
   border-radius: 12px; }
+ul.options, .options { background: var(--panel) !important; border: 1px solid var(--line) !important;
+  border-radius: 10px; z-index: 1000 !important; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
+ul.options li:hover, ul.options li.active { background: #1f2040 !important; }
 @media (max-width: 800px) { .shell { flex-wrap: wrap; } .sidenav { height:auto; position:static; width:100%; }
   .content { padding: 14px; } }
 """

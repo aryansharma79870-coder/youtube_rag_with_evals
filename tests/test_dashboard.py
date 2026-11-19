@@ -18,7 +18,9 @@ PW = "correct-horse-1"
 
 @pytest.fixture
 def app(library):
-    return DashboardApp(db=library.db, corpus=library.corpus, library=library, auth=AuthManager())
+    # warm_on_login=False: no background threads leaking into later tests (shared in-memory Chroma)
+    return DashboardApp(db=library.db, corpus=library.corpus, library=library, auth=AuthManager(),
+                        warm_on_login=False)
 
 
 def login(app, email="alice@example.com", name="alice"):
@@ -288,3 +290,31 @@ def test_history_stats_are_per_user(app):
     assert "**1** | **1**" in app.load_history(ta)[0]
     assert "**0** | **0**" in app.load_history(tb)[0]
     assert app.load_history("dead-token")[0] is not None        # quiet skip, no exception
+
+
+def test_never_raise_keeps_the_event_chain_alive_after_a_user_error():
+    """A raised gr.Error aborts Gradio's chain, leaving the busy button disabled forever."""
+    from dashboard import never_raise
+
+    def fails(x):
+        raise gr.Error("Choose a video first.")
+
+    multi = never_raise(fails, 3)("x")
+    assert len(multi) == 3 and all(v is not None for v in multi)       # gr.skip() placeholders
+    assert never_raise(fails, 1)("x") is not None
+    assert never_raise(lambda x: ("a", "b"), 2)("x") == ("a", "b")     # success is passed through
+    with pytest.raises(RuntimeError):                                   # real bugs are not hidden
+        never_raise(lambda x: (_ for _ in ()).throw(RuntimeError("bug")), 1)("x")
+
+
+def test_login_warmup_thread_runs_only_when_enabled(library, monkeypatch):
+    started = []
+    monkeypatch.setattr(dashboard.threading, "Thread",
+                        lambda **kw: SimpleNamespace(start=lambda: started.append(kw["args"])))
+    off = DashboardApp(db=library.db, corpus=library.corpus, library=library, auth=AuthManager(),
+                       warm_on_login=False)
+    login(off)
+    assert started == []
+    on = DashboardApp(db=library.db, corpus=library.corpus, library=library, auth=AuthManager())
+    login(on, "carol@example.com", "carol")
+    assert len(started) == 1
