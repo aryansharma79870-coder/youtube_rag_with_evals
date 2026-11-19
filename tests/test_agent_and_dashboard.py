@@ -53,9 +53,9 @@ def test_db_user_library_and_history(tmp_db):
 
     # Conversations
     conv = tmp_db.create_conversation(uid, ["test_vid_1"], title="Test Chat")
-    tmp_db.append_message(conv["id"], "user", "Hello video!")
-    tmp_db.append_message(conv["id"], "assistant", "Hello student!")
-    conv_full = tmp_db.get_conversation(conv["id"])
+    assert tmp_db.append_message(conv["id"], uid, "user", "Hello video!")
+    assert tmp_db.append_message(conv["id"], uid, "assistant", "Hello student!")
+    conv_full = tmp_db.get_conversation(conv["id"], uid)
     assert len(conv_full["messages"]) == 2
 
     # Quizzes
@@ -104,7 +104,8 @@ def test_auth_session_lifecycle(tmp_db):
     assert "Invalid" in bad_err
 
 
-def test_dashboard_blocks_build():
-    """Verify that build_dashboard() constructs all tabs without crashing."""
-    demo = dashboard.build_dashboard()
+def test_dashboard_blocks_build(tmp_db):
+    """build_dashboard() constructs every page without crashing (on a throw-away database)."""
+    from corpus import VideoCorpus
+    demo = dashboard.build_dashboard(dashboard.DashboardApp(db=tmp_db, corpus=VideoCorpus()))
     assert demo is not None

@@ -1,786 +1,616 @@
-"""dashboard.py — Full Gradio dashboard for the YouTube AI Learning Assistant.
+"""dashboard.py - the local Learning Assistant (Library, Chat, Research, Studio, Insights).
 
-Features
---------
-* Authentication  — login / register with hashed passwords (bcrypt via database.py)
-* 📚 My Library   — add / remove YouTube videos, per-user corpus
-* 💬 Ask & Chat   — multi-turn RAG chat over the user's videos
-* 🔬 Research     — agentic deep-research with web + ArXiv tools
-* 📖 Study Guide  — auto-generated study guides with caching
-* 🧠 Quiz         — AI-generated quizzes, saveable to history
-* ⚖️  Compare     — side-by-side comparison of two videos on a topic
-* 🔍 Moments      — semantic search for timestamps across the library
-* 🌐 Web & ArXiv  — standalone external search tools
-* 📊 History      — user stats + recent conversations / research / quizzes
+Layering: this file is only the UI. Every action goes through ``library.LibraryService``, which
+derives the caller's authorised videos from SQLite, drives the shared RAG core and persists
+results. Handlers resolve the user from the session *token* on every call (never from a value the
+browser could tamper with), and failures are raised as ``gr.Error`` toasts so a failed action can
+never replace good data on screen with an empty table or a fake success message.
 
 Run::
 
-    python dashboard.py          # → http://localhost:7861
+    python dashboard.py          # -> http://127.0.0.1:7861   (GRADIO_SERVER_NAME to expose it)
 """
 from __future__ import annotations
 
+import os
+import re
+import sys
+import threading
+from typing import Any
+
 import gradio as gr
 
-from agent import AgentConfig, LearningAgent
-from agent_tools import (
-    arxiv_search_tool,
-    compare_videos_tool,
-    generate_quiz_tool,
-    generate_study_guide_tool,
-    search_corpus_tool,
-    web_search_tool,
-)
-from auth import get_user, login, logout, register
+from auth import AuthManager
+from config import chroma_dir, env_bool
 from corpus import VideoCorpus
 from database import DB
+from errors import UserFacingError
+from library import LibraryService
+from agent_tools import QuizQuestion, quiz_from_json, render_quiz
+from rendering import (link_citations, moments_md, render_chat_answer, render_sources_md,
+                       research_sources_md, sources_panel_html, trace_md, video_cards_html)
+from service import conversation_history, friendly_error
+
+PAGES = ["Library", "Chat", "Research", "Studio", "Insights"]
+_MARKER = re.compile(r"\[(\d+)\]")
+EMPTY_SOURCES = sources_panel_html([])
+
+
+# One table drives both the logout reset and its wiring, so they can never drift apart.
+RESET_VALUES: list[tuple[str, Any]] = [
+    ("token", ""), ("auth_section", gr.update(visible=True)), ("main_section", gr.update(visible=False)),
+    ("welcome", ""), ("auth_msg", ""), ("nav", gr.update(value="Library")),
+    ("chatbot", []), ("active_conv", None), ("iids", {}), ("chat_scope", gr.update(choices=[], value=[])),
+    ("chat_status", ""), ("chat_input", ""), ("sources_html", EMPTY_SOURCES),
+    ("research_q", ""), ("research_out", ""), ("research_trace", ""), ("research_sources", ""),
+    ("sg_video", gr.update(choices=[], value=None)), ("sg_note", ""), ("sg_out", ""),
+    ("quiz_video", gr.update(choices=[], value=None)), ("quiz_out", ""), ("last_quiz", None), ("quiz_msg", ""),
+    ("cmp_a", gr.update(choices=[], value=None)), ("cmp_b", gr.update(choices=[], value=None)), ("cmp_out", ""),
+    ("moment_scope", gr.update(choices=[], value=[])), ("moment_out", ""),
+    ("library_html", ""), ("add_status", ""), ("url_input", ""), ("remove_dd", gr.update(choices=[], value=None)),
+    ("stats", ""), ("conv_dd", gr.update(choices=[], value=None)), ("research_dd", gr.update(choices=[], value=None)),
+    ("quiz_dd", gr.update(choices=[], value=None)), ("guide_dd", gr.update(choices=[], value=None)),
+    ("history_view", ""),
+]
+
+LIB_COMPONENTS = ["library_html", "remove_dd", "chat_scope", "sg_video", "quiz_video",
+                  "cmp_a", "cmp_b", "moment_scope"]
+ENTER_COMPONENTS = ["token", "auth_section", "main_section", "welcome", "auth_msg"] + LIB_COMPONENTS
+HISTORY_COMPONENTS = ["stats", "conv_dd", "research_dd", "quiz_dd", "guide_dd"]
+
+
+class DashboardApp:
+    def __init__(self, db: DB | None = None, corpus: VideoCorpus | None = None,
+                 auth: AuthManager | None = None, library: LibraryService | None = None) -> None:
+        self.db = db or (library.db if library else DB())
+        self.corpus = corpus or (library.corpus if library else VideoCorpus(persist_directory=chroma_dir()))
+        self.auth = auth or AuthManager()
+        self.library = library or LibraryService(self.db, self.corpus)
+        self.show_metrics = env_bool("RAG_SHOW_METRICS", False)
+        self.c: dict[str, Any] = {}
+
+    # ================================================================== helpers
+    def _user(self, token: str | None) -> dict:
+        user = self.auth.get_user(token)
+        if not user:
+            raise gr.Error("Your session expired. Please log in again.")
+        return user
+
+    @staticmethod
+    def _toast(exc: BaseException):
+        """Log internals to stderr, show only a safe message."""
+        if not isinstance(exc, UserFacingError):
+            print(f"[dashboard] {type(exc).__name__}: {exc}", file=sys.stderr)
+        return gr.Error(friendly_error(exc))
+
+    def _choices(self, user_id: str) -> list[tuple[str, str]]:
+        return [((r.get("title") or r["video_id"])[:70], r["video_id"])
+                for r in self.library.list_videos(user_id)]
+
+    def _lib_updates(self, user_id: str) -> tuple:
+        rows = self.library.list_videos(user_id)
+        choices = [((r.get("title") or r["video_id"])[:70], r["video_id"]) for r in rows]
+        pick = gr.update(choices=choices)
+        return (video_cards_html(rows), gr.update(choices=choices, value=None), pick, pick, pick,
+                pick, pick, pick)
+
+    # ================================================================== auth / session
+    def _enter(self, token: str, user: dict) -> tuple:
+        # Warm this user's indexes in the background; asking also rehydrates lazily, so this is
+        # only a latency optimisation, never a correctness requirement.
+        threading.Thread(target=self.library.rehydrate, args=(user["user_id"],), daemon=True).start()
+        return (token, gr.update(visible=False), gr.update(visible=True),
+                f"**{user['username']}**", "", *self._lib_updates(user["user_id"]))
+
+    def _auth_failed(self, message: str) -> tuple:
+        return ("", gr.update(visible=True), gr.update(visible=False), "", f"❌ {message}",
+                *[gr.skip() for _ in LIB_COMPONENTS])
+
+    def login(self, email: str, password: str) -> tuple:
+        token, err = self.auth.login(email, password, self.db)
+        if not token:
+            return self._auth_failed(err)
+        return self._enter(token, self.auth.get_user(token))
+
+    def register(self, email: str, username: str, password: str, confirm: str) -> tuple:
+        token, err = self.auth.register(email, username, password, confirm, self.db)
+        if not token:
+            return self._auth_failed(err)
+        return self._enter(token, self.auth.get_user(token))
+
+    def restore(self, token: str) -> tuple:
+        """Page load / refresh: resume a still-valid session, otherwise show the login card."""
+        user = self.auth.get_user(token)
+        if not user:
+            return ("", gr.update(visible=True), gr.update(visible=False), "", "",
+                    *[gr.skip() for _ in LIB_COMPONENTS])
+        return self._enter(token, user)
+
+    def logout(self, token: str) -> tuple:
+        """H6: drop the server session and clear every piece of user-specific UI state."""
+        self.auth.logout(token)
+        return tuple(value for _, value in RESET_VALUES)
+
+    def show_page(self, page: str) -> tuple:
+        return tuple(gr.update(visible=(page == p)) for p in PAGES)
+
+    # ================================================================== library
+    def add_video(self, url: str, token: str) -> tuple:
+        user = self._user(token)
+        try:
+            row = self.library.add_video(user["user_id"], url)
+        except Exception as exc:  # noqa: BLE001
+            raise self._toast(exc) from exc
+        return (f"✅ Added **{row['title']}**", "", *self._lib_updates(user["user_id"]))
+
+    def remove_video(self, video_id: str, token: str) -> tuple:
+        user = self._user(token)
+        if not video_id:
+            raise gr.Error("Choose a video to remove.")
+        if not self.library.remove_video(user["user_id"], video_id):
+            raise gr.Error("That video is not in your library.")
+        return (f"🗑️ Removed `{video_id}`", *self._lib_updates(user["user_id"]))
+
+    def refresh_library(self, token: str) -> tuple:
+        user = self._user(token)
+        status = self.library.rehydrate(user["user_id"])
+        problems = [f"`{v}`: {m}" for v, m in status.items() if m]
+        note = "All videos are indexed." if not problems else "⚠️ Some videos could not be indexed:\n\n" + "\n".join(problems)
+        return (note, *self._lib_updates(user["user_id"]))
+
+    # ================================================================== chat
+    def _metrics(self, ans) -> str:
+        if not self.show_metrics:
+            return ""
+        return f"{ans.latency_s:.1f}s · {ans.input_tokens} in / {ans.output_tokens} out tokens · ${ans.cost_usd:.6f}"
+
+    def send_chat(self, question: str, history: list | None, scope: list | None,
+                  token: str, conv_id: str | None, iids: dict | None) -> tuple:
+        user = self._user(token)
+        question = (question or "").strip()
+        history = list(history or [])
+        iids = dict(iids or {})
+        if not question:
+            return history, "", "", gr.skip(), conv_id, iids
+        prior = conversation_history(history)
+        history.append({"role": "user", "content": question})
+        try:
+            turn = self.library.ask(user["user_id"], question, conv_id, scope or None, prior)
+        except Exception as exc:  # noqa: BLE001 - shown in the thread, input kept for a retry
+            history.append({"role": "assistant", "content": f"**Could not answer that.**\n\n{friendly_error(exc)}"})
+            if not isinstance(exc, UserFacingError):
+                print(f"[dashboard] chat failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return history, question, "", gr.skip(), conv_id, iids
+        ans = turn.answer
+        history.append({"role": "assistant", "content": render_chat_answer(
+            ans.answer, ans.sources, ans.citations, self._metrics(ans))})
+        if getattr(ans, "interaction_id", None):
+            iids[str(len(history) - 1)] = ans.interaction_id
+        cited = (ans.citations or {}).get("markers") or None
+        panel = sources_panel_html([] if ans.abstained else ans.sources, cited)
+        n_cited = len(set(cited)) if cited else 0
+        status = (f"{n_cited} cited · {len(ans.sources)} retrieved · {ans.latency_s:.1f}s"
+                  if not ans.abstained else f"No supporting excerpt found · {ans.latency_s:.1f}s")
+        return history, "", status, panel, turn.conversation_id, iids
+
+    def clear_chat(self) -> tuple:
+        return [], "", None, {}, EMPTY_SOURCES, ""
+
+    def open_conversation(self, conv_id: str, token: str) -> tuple:
+        user = self._user(token)
+        conv = self.library.get_conversation(user["user_id"], conv_id) if conv_id else None
+        if conv is None:
+            raise gr.Error("That conversation was not found.")
+        history = []
+        for m in conv["messages"]:
+            content = m["content"]
+            if m["role"] == "assistant":
+                cited = [int(n) for n in _MARKER.findall(content)]
+                content = render_chat_answer(content, m.get("sources", []),
+                                             {"markers": cited,
+                                              "abstained": "i don't know based on the video" in content.lower()})
+            history.append({"role": m["role"], "content": content})
+        last = next((m for m in reversed(conv["messages"])
+                     if m["role"] == "assistant" and m.get("sources")), None)
+        panel = (sources_panel_html(last["sources"], [int(n) for n in _MARKER.findall(last["content"])] or None)
+                 if last else EMPTY_SOURCES)
+        return history, conv["id"], f"Reopened “{conv['title']}”", panel, gr.update(value="Chat"), {}
+
+    def record_feedback(self, iids: dict | None, evt: gr.LikeData):
+        """M8: thumbs on a chat answer -> Level-4 feedback log (needs RAG_LOG=1 to have an id)."""
+        index = evt.index[0] if isinstance(evt.index, (list, tuple)) else evt.index
+        iid = (iids or {}).get(str(index))
+        if iid:
+            from monitor import log_feedback
+            log_feedback(iid, 1 if evt.liked else -1)
+            gr.Info("Thanks - feedback recorded.")
+
+    # ================================================================== research
+    def run_research(self, question: str, use_web: bool, use_arxiv: bool, token: str) -> tuple:
+        user = self._user(token)
+        if not (question or "").strip():
+            raise gr.Error("Enter a research question.")
+        try:
+            result, _ = self.library.research(user["user_id"], question, bool(use_web), bool(use_arxiv))
+        except Exception as exc:  # noqa: BLE001
+            raise self._toast(exc) from exc
+        sources = research_sources_md(result.sources)
+        return (result.answer, trace_md(result), sources or "_No external or video sources were cited._",
+                *self._history_dropdowns(user["user_id"])[2:3])
+
+    # ================================================================== studio
+    def make_guide(self, video_id: str, refresh: bool, token: str) -> tuple:
+        user = self._user(token)
+        if not video_id:
+            raise gr.Error("Choose a video first.")
+        try:
+            guide, cached = self.library.study_guide(user["user_id"], video_id, refresh=bool(refresh))
+        except Exception as exc:  # noqa: BLE001
+            raise self._toast(exc) from exc
+        note = "*Loaded from your saved guides.*" if cached else "*Freshly generated and saved.*"
+        return guide, note, self._history_dropdowns(user["user_id"])[4]
+
+    def make_quiz(self, video_id: str, topic: str, n: int, reveal: bool, token: str) -> tuple:
+        user = self._user(token)
+        if not video_id:
+            raise gr.Error("Choose a video first.")
+        try:
+            questions = self.library.quiz(user["user_id"], video_id, topic or "", int(n))
+        except Exception as exc:  # noqa: BLE001
+            raise self._toast(exc) from exc
+        return render_quiz(questions, reveal=bool(reveal)), questions, f"{len(questions)} question(s) generated."
+
+    def rerender_quiz(self, questions: list | None, reveal: bool) -> str:
+        return render_quiz(questions, reveal=bool(reveal)) if questions else ""
+
+    def save_quiz(self, video_id: str, topic: str, questions: list | None, token: str) -> tuple:
+        user = self._user(token)
+        try:
+            self.library.save_quiz(user["user_id"], video_id or "", topic or "", questions or [])
+        except Exception as exc:  # noqa: BLE001
+            raise self._toast(exc) from exc
+        return "✅ Quiz saved to your history.", self._history_dropdowns(user["user_id"])[3]
+
+    def compare(self, topic: str, a: str, b: str, token: str) -> str:
+        user = self._user(token)
+        if not (topic or "").strip() or not a or not b:
+            raise gr.Error("Pick two videos and enter a topic.")
+        try:
+            return self.library.compare(user["user_id"], topic.strip(), a, b)
+        except Exception as exc:  # noqa: BLE001
+            raise self._toast(exc) from exc
+
+    def find_moments(self, query: str, scope: list | None, token: str) -> str:
+        user = self._user(token)
+        if not (query or "").strip():
+            raise gr.Error("Enter something to search for.")
+        try:
+            return moments_md(self.library.search_moments(user["user_id"], query, 10, scope or None))
+        except Exception as exc:  # noqa: BLE001
+            raise self._toast(exc) from exc
+
+    # ================================================================== insights / history
+    def _history_dropdowns(self, user_id: str) -> tuple:
+        convs = [(f"{c['title'][:50]} · {c['updated_at'][:16]}", c["id"])
+                 for c in self.db.get_user_conversations(user_id)]
+        research = [(f"{r['question'][:50]} · {r['created_at'][:10]}", r["id"])
+                    for r in self.db.get_user_research(user_id)]
+        quizzes = [(f"{q['video_id']} · {q['topic'] or 'general'} · {q['created_at'][:10]}", q["id"])
+                   for q in self.db.get_user_quizzes(user_id)]
+        guides = [(f"{g['video_id']} · {g['created_at'][:10]}", g["video_id"])
+                  for g in self.db.get_user_study_guides(user_id)]
+        return (gr.update(choices=convs), gr.update(choices=research), gr.update(choices=research),
+                gr.update(choices=quizzes), gr.update(choices=guides))
+
+    def load_history(self, token: str) -> tuple:
+        user = self.auth.get_user(token)
+        if not user:                       # e.g. right after logout: stay quiet, nothing to load
+            return tuple(gr.skip() for _ in HISTORY_COMPONENTS)
+        s = self.db.user_stats(user["user_id"])
+        stats = ("| Videos | Conversations | Research | Quizzes | Study guides |\n|:--:|:--:|:--:|:--:|:--:|\n"
+                 f"| **{s['videos']}** | **{s['conversations']}** | **{s['research']}** "
+                 f"| **{s['quizzes']}** | **{s['study_guides']}** |")
+        dd = self._history_dropdowns(user["user_id"])
+        return stats, dd[0], dd[1], dd[3], dd[4]
+
+    def open_research(self, research_id: str, token: str) -> str:
+        user = self._user(token)
+        row = self.db.get_research(research_id, user["user_id"]) if research_id else None
+        if row is None:
+            raise gr.Error("That research session was not found.")
+        calls = "\n".join(f"{i}. {'✓' if c.get('ok', True) else '✗'} `{c.get('tool')}`"
+                          for i, c in enumerate(row["tool_calls"], 1))
+        return (f"### {row['question']}\n\n{row['answer']}\n\n**Sources**\n{research_sources_md(row['sources']) or '_none_'}"
+                f"\n\n**Steps**\n{calls or '_none_'}\n\n*{row['latency_s']:.1f}s · ${row['cost_usd']:.5f}*")
+
+    def open_quiz(self, quiz_id: str, token: str) -> tuple:
+        user = self._user(token)
+        row = self.db.get_quiz(quiz_id, user["user_id"]) if quiz_id else None
+        if row is None:
+            raise gr.Error("That quiz was not found.")
+        questions = quiz_from_json(row["questions"])
+        if not questions:
+            raise gr.Error("This saved quiz is in an older format and cannot be shown.")
+        return render_quiz(questions), questions, gr.update(value=row["video_id"]), "Saved quiz loaded."
+
+    def open_guide(self, video_id: str, token: str) -> tuple:
+        user = self._user(token)
+        guide = self.db.get_study_guide(user["user_id"], video_id) if video_id else None
+        if guide is None:
+            raise gr.Error("That study guide was not found.")
+        return guide, "*Loaded from your saved guides.*", gr.update(value=video_id)
+
+    # ================================================================== layout
+    def build(self) -> gr.Blocks:
+        c = self.c
+        with gr.Blocks(title="YouTube Research Copilot", fill_width=True) as demo:
+            c["token"] = gr.BrowserState("", storage_key="ytrc_session")
+            c["active_conv"] = gr.State(None)
+            c["iids"] = gr.State({})
+            c["last_quiz"] = gr.State(None)
+
+            # ------------------------------------------------ auth card
+            with gr.Group(visible=True, elem_classes="auth-card") as c["auth_section"]:
+                gr.HTML('<div class="brand"><span class="logo">▶</span> YouTube Research Copilot</div>'
+                        '<p class="tagline">Ask your videos anything - with citations you can click.</p>')
+                c["auth_msg"] = gr.Markdown("")
+                with gr.Tabs():
+                    with gr.Tab("Log in"):
+                        login_email = gr.Textbox(label="Email", placeholder="you@example.com")
+                        login_pw = gr.Textbox(label="Password", type="password")
+                        login_btn = gr.Button("Log in", variant="primary")
+                    with gr.Tab("Create account"):
+                        reg_email = gr.Textbox(label="Email", placeholder="you@example.com")
+                        reg_user = gr.Textbox(label="Username")
+                        reg_pw = gr.Textbox(label="Password (8+ characters)", type="password")
+                        reg_confirm = gr.Textbox(label="Confirm password", type="password")
+                        reg_btn = gr.Button("Create account", variant="primary")
+
+            # ------------------------------------------------ app shell
+            with gr.Row(visible=False, elem_classes="shell") as c["main_section"]:
+                with gr.Column(scale=1, min_width=210, elem_classes="sidenav"):
+                    gr.HTML('<div class="brand sm"><span class="logo">▶</span> Research Copilot</div>')
+                    c["nav"] = gr.Radio(PAGES, value="Library", show_label=False, container=False,
+                                        elem_classes="nav-radio")
+                    c["welcome"] = gr.Markdown("", elem_classes="who")
+                    logout_btn = gr.Button("Log out", size="sm", variant="secondary")
+
+                with gr.Column(scale=5, elem_classes="content"):
+                    # ---- Library
+                    with gr.Group(visible=True) as page_library:
+                        gr.Markdown("## Library\nVideos you add are indexed once and stay available after restarts.")
+                        with gr.Row():
+                            c["url_input"] = gr.Textbox(label="YouTube link", scale=5,
+                                                        placeholder="https://www.youtube.com/watch?v=…")
+                            add_btn = gr.Button("Add video", variant="primary", scale=1)
+                        c["add_status"] = gr.Markdown("")
+                        c["library_html"] = gr.HTML("")
+                        with gr.Row():
+                            c["remove_dd"] = gr.Dropdown(label="Remove a video", choices=[], scale=4)
+                            remove_btn = gr.Button("Remove", variant="stop", scale=1)
+                            refresh_btn = gr.Button("Check indexes", scale=1)
+
+                    # ---- Chat
+                    with gr.Group(visible=False) as page_chat:
+                        gr.Markdown("## Chat\nAsk across your library. Leave the scope empty to use all your videos.")
+                        c["chat_scope"] = gr.Dropdown(label="Scope", multiselect=True, choices=[],
+                                                      info="Optional: limit the question to specific videos")
+                        with gr.Row():
+                            with gr.Column(scale=3):
+                                c["chatbot"] = gr.Chatbot(label="Conversation", height=400, layout="bubble",
+                                                          feedback_options=["Like", "Dislike"],
+                                                          buttons=["copy"], sanitize_html=True,
+                                                          placeholder="Your conversation will appear here.")
+                            with gr.Column(scale=2):
+                                gr.Markdown("**Sources**")
+                                c["sources_html"] = gr.HTML(EMPTY_SOURCES)
+                        with gr.Row():
+                            c["chat_input"] = gr.Textbox(label="Your question", scale=5, lines=1,
+                                                         placeholder="Ask anything about your videos…")
+                            send_btn = gr.Button("Send", variant="primary", scale=1)
+                        with gr.Row():
+                            clear_btn = gr.Button("New conversation", size="sm")
+                            c["chat_status"] = gr.Markdown("")
+
+                    # ---- Research
+                    with gr.Group(visible=False) as page_research:
+                        gr.Markdown("## Deep research\nA bounded agent plans, calls tools (your library, web, ArXiv) and synthesises a cited answer.")
+                        c["research_q"] = gr.Textbox(label="Research question", lines=3)
+                        with gr.Row():
+                            use_web = gr.Checkbox(label="Web search", value=True)
+                            use_arxiv = gr.Checkbox(label="ArXiv", value=True)
+                            research_btn = gr.Button("Run research", variant="primary")
+                        c["research_out"] = gr.Markdown("")
+                        with gr.Accordion("How I answered (steps, cost)", open=False):
+                            c["research_trace"] = gr.Markdown("")
+                        with gr.Accordion("Sources", open=True):
+                            c["research_sources"] = gr.Markdown("")
+
+                    # ---- Studio
+                    with gr.Group(visible=False) as page_studio:
+                        gr.Markdown("## Studio")
+                        with gr.Tabs():
+                            with gr.Tab("Study guide"):
+                                c["sg_video"] = gr.Dropdown(label="Video", choices=[])
+                                with gr.Row():
+                                    sg_btn = gr.Button("Generate / load guide", variant="primary")
+                                    sg_refresh = gr.Checkbox(label="Regenerate even if saved", value=False)
+                                c["sg_note"] = gr.Markdown("")
+                                c["sg_out"] = gr.Markdown("")
+                            with gr.Tab("Quiz"):
+                                c["quiz_video"] = gr.Dropdown(label="Video", choices=[])
+                                quiz_topic = gr.Textbox(label="Topic (optional)")
+                                with gr.Row():
+                                    quiz_n = gr.Slider(3, 15, value=5, step=1, label="Questions")
+                                    quiz_reveal = gr.Checkbox(label="Show answers", value=True)
+                                with gr.Row():
+                                    quiz_btn = gr.Button("Generate quiz", variant="primary")
+                                    quiz_save = gr.Button("Save quiz")
+                                c["quiz_msg"] = gr.Markdown("")
+                                c["quiz_out"] = gr.Markdown("")
+                            with gr.Tab("Compare"):
+                                cmp_topic = gr.Textbox(label="Topic")
+                                with gr.Row():
+                                    c["cmp_a"] = gr.Dropdown(label="Video A", choices=[])
+                                    c["cmp_b"] = gr.Dropdown(label="Video B", choices=[])
+                                cmp_btn = gr.Button("Compare", variant="primary")
+                                c["cmp_out"] = gr.Markdown("")
+                            with gr.Tab("Moment search"):
+                                moment_q = gr.Textbox(label="What are you looking for?")
+                                c["moment_scope"] = gr.Dropdown(label="Scope", multiselect=True, choices=[])
+                                moment_btn = gr.Button("Find moments", variant="primary")
+                                c["moment_out"] = gr.Markdown("")
+
+                    # ---- Insights
+                    with gr.Group(visible=False) as page_insights:
+                        gr.Markdown("## Insights")
+                        c["stats"] = gr.Markdown("")
+                        with gr.Row():
+                            with gr.Column():
+                                c["conv_dd"] = gr.Dropdown(label="Conversations", choices=[])
+                                open_conv_btn = gr.Button("Reopen in Chat", size="sm")
+                            with gr.Column():
+                                c["research_dd"] = gr.Dropdown(label="Research sessions", choices=[])
+                                open_research_btn = gr.Button("View", size="sm")
+                            with gr.Column():
+                                c["quiz_dd"] = gr.Dropdown(label="Saved quizzes", choices=[])
+                                open_quiz_btn = gr.Button("Open in Studio", size="sm")
+                            with gr.Column():
+                                c["guide_dd"] = gr.Dropdown(label="Study guides", choices=[])
+                                open_guide_btn = gr.Button("Open in Studio", size="sm")
+                        c["history_view"] = gr.Markdown("")
+
+            pages = [page_library, page_chat, page_research, page_studio, page_insights]
+            t = c["token"]
+
+            def pick(*names):
+                return [c[n] for n in names]
+
+            def guarded(button, fn, inputs, outputs, label="Working…", **kw):
+                """Disable ``button`` while ``fn`` runs and always re-enable it (even if fn errors)."""
+                original = button.value
+                button.click(lambda: gr.update(value=label, interactive=False), None, [button], queue=False
+                             ).then(fn, inputs, outputs, **kw
+                                    ).then(lambda: gr.update(value=original, interactive=True), None, [button],
+                                           queue=False)
+
+            # ---- auth wiring
+            enter = pick(*ENTER_COMPONENTS)
+            login_btn.click(self.login, [login_email, login_pw], enter)
+            login_pw.submit(self.login, [login_email, login_pw], enter)
+            reg_btn.click(self.register, [reg_email, reg_user, reg_pw, reg_confirm], enter)
+            reg_confirm.submit(self.register, [reg_email, reg_user, reg_pw, reg_confirm], enter)
+            demo.load(self.restore, [t], enter,
+                      js="(t) => { document.body.classList.add('dark'); return [t]; }")
+            logout_btn.click(self.logout, [t], pick(*[n for n, _ in RESET_VALUES]))
+            c["nav"].change(self.show_page, [c["nav"]], pages).then(
+                self.load_history, [t], pick(*HISTORY_COMPONENTS), show_progress="hidden")
+
+            # ---- library
+            lib = pick(*LIB_COMPONENTS)
+            guarded(add_btn, self.add_video, [c["url_input"], t], pick("add_status", "url_input") + lib,
+                    "Indexing…")
+            c["url_input"].submit(self.add_video, [c["url_input"], t], pick("add_status", "url_input") + lib)
+            guarded(remove_btn, self.remove_video, [c["remove_dd"], t], pick("add_status") + lib)
+            guarded(refresh_btn, self.refresh_library, [t], pick("add_status") + lib, "Checking…")
+
+            # ---- chat
+            chat_in = [c["chat_input"], c["chatbot"], c["chat_scope"], t, c["active_conv"], c["iids"]]
+            chat_out = pick("chatbot", "chat_input", "chat_status", "sources_html", "active_conv", "iids")
+            guarded(send_btn, self.send_chat, chat_in, chat_out, "Thinking…")
+            c["chat_input"].submit(self.send_chat, chat_in, chat_out)
+            clear_btn.click(self.clear_chat, None,
+                            pick("chatbot", "chat_input", "active_conv", "iids", "sources_html", "chat_status"))
+            c["chatbot"].like(self.record_feedback, [c["iids"]], None)
+
+            # ---- research
+            guarded(research_btn, self.run_research, [c["research_q"], use_web, use_arxiv, t],
+                    pick("research_out", "research_trace", "research_sources", "research_dd"), "Researching…")
+
+            # ---- studio
+            guarded(sg_btn, self.make_guide, [c["sg_video"], sg_refresh, t],
+                    pick("sg_out", "sg_note", "guide_dd"), "Generating…")
+            guarded(quiz_btn, self.make_quiz, [c["quiz_video"], quiz_topic, quiz_n, quiz_reveal, t],
+                    pick("quiz_out", "last_quiz", "quiz_msg"), "Generating…")
+            quiz_reveal.change(self.rerender_quiz, [c["last_quiz"], quiz_reveal], [c["quiz_out"]])
+            quiz_save.click(self.save_quiz, [c["quiz_video"], quiz_topic, c["last_quiz"], t],
+                            pick("quiz_msg", "quiz_dd"))
+            guarded(cmp_btn, self.compare, [cmp_topic, c["cmp_a"], c["cmp_b"], t], [c["cmp_out"]], "Comparing…")
+            guarded(moment_btn, self.find_moments, [moment_q, c["moment_scope"], t], [c["moment_out"]],
+                    "Searching…")
+
+            # ---- insights
+            open_conv_btn.click(self.open_conversation, [c["conv_dd"], t],
+                                pick("chatbot", "active_conv", "chat_status", "sources_html", "nav", "iids"))
+            open_research_btn.click(self.open_research, [c["research_dd"], t], [c["history_view"]])
+            open_quiz_btn.click(self.open_quiz, [c["quiz_dd"], t],
+                                pick("quiz_out", "last_quiz", "quiz_video", "quiz_msg"))
+            open_guide_btn.click(self.open_guide, [c["guide_dd"], t], pick("sg_out", "sg_note", "sg_video"))
+        return demo
+
+
+def build_dashboard(app: DashboardApp | None = None) -> gr.Blocks:
+    return (app or DashboardApp()).build()
+
+
+THEME = gr.themes.Base(
+    primary_hue="indigo", neutral_hue="zinc", radius_size="md",
+    font=[gr.themes.GoogleFont("Inter"), "ui-sans-serif", "system-ui", "sans-serif"],
+    font_mono=[gr.themes.GoogleFont("JetBrains Mono"), "ui-monospace", "monospace"],
+)
+
+CSS = """
+:root { --bg:#0b0b0f; --panel:#12121a; --line:#23232f; --text:#e7e7ee; --muted:#8b8b9e; --accent:#7c83ff; }
+body, .gradio-container { background: var(--bg) !important; color: var(--text); }
+footer { display: none !important; }
+.auth-card { max-width: 440px; margin: 7vh auto; padding: 0 !important; background: transparent !important;
+  border: 0 !important; box-shadow: none !important; }
+.auth-card > * { border-radius: 14px; }
+.content a, .prose a, .message a, .md a { color: #a5acff !important; text-decoration: underline; }
+.brand { font-weight: 650; font-size: 20px; letter-spacing: -.01em; }
+.brand.sm { font-size: 15px; margin-bottom: 14px; }
+.logo { display:inline-flex; width:26px; height:26px; align-items:center; justify-content:center;
+  background: var(--accent); color:#fff; border-radius:7px; font-size:12px; margin-right:6px; }
+.tagline { color: var(--muted); margin: 6px 0 16px; }
+.shell { gap: 0; min-height: 92vh; flex-wrap: nowrap; }
+.sidenav { position: sticky; top: 0; align-self: flex-start; height: 100vh; padding: 18px 12px;
+  border-right: 1px solid var(--line); background: var(--panel); }
+.content { padding: 22px 28px; max-width: 1180px; width: 100%; }
+.nav-radio label { width: 100%; padding: 8px 12px; border-radius: 8px; border: 0 !important;
+  background: transparent !important; color: var(--muted); cursor: pointer; }
+.nav-radio label:hover { background: #1b1b27 !important; color: var(--text); }
+.nav-radio label.selected { background: #1f2040 !important; color: #fff; }
+.nav-radio input { display: none; }
+.who { color: var(--muted); font-size: 13px; margin-top: 10px; }
+.vgrid { display:grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap:14px; margin: 8px 0 14px; }
+.vcard { background: var(--panel); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+.vcard img, .thumb-ph { width:100%; aspect-ratio:16/9; object-fit:cover; background:#1b1b27; display:block; }
+.vmeta { padding:10px 12px; display:flex; flex-direction:column; gap:5px; font-size:13px; }
+.vmeta b { font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.vmeta span { color: var(--muted); }
+.vmeta a { color: var(--muted); font-family: var(--font-mono); font-size:11px; }
+.chip { display:inline-block; width:fit-content; padding:2px 8px; border-radius:999px; font-size:11px; }
+.chip.ok { background:#10301f; color:#5be39b; } .chip.idle { background:#2a2a38; color:var(--muted); }
+.src-list { display:flex; flex-direction:column; gap:8px; max-height:480px; overflow:auto; }
+.src-card { display:flex; gap:10px; padding:10px; background:var(--panel); border:1px solid var(--line);
+  border-radius:10px; color:var(--text); text-decoration:none; }
+.src-card:hover { border-color: var(--accent); }
+.src-n { flex:none; width:22px; height:22px; border-radius:6px; background:#1f2040; color:#aab0ff;
+  display:flex; align-items:center; justify-content:center; font-size:12px; }
+.src-body { display:flex; flex-direction:column; font-size:12.5px; gap:2px; }
+.src-body em { color: var(--accent); font-style: normal; } .src-body span { color: var(--muted); }
+.empty-state { padding: 28px; text-align:center; color: var(--muted); border:1px dashed var(--line);
+  border-radius: 12px; }
+@media (max-width: 800px) { .shell { flex-wrap: wrap; } .sidenav { height:auto; position:static; width:100%; }
+  .content { padding: 14px; } }
+"""
 
-# ---------------------------------------------------------------------------
-# Global singletons
-# ---------------------------------------------------------------------------
-
-db = DB()
-corpus = VideoCorpus()
-
-
-# ---------------------------------------------------------------------------
-# Auth handlers
-# ---------------------------------------------------------------------------
-
-def handle_login(email: str, password: str):
-    token, err = login(email, password, db)
-    if not token:
-        return (
-            None, None,
-            gr.update(visible=True), gr.update(visible=False),
-            "", f"❌ {err}", [],
-        )
-    user = get_user(token)
-    rows = _library_rows(user["user_id"])
-    return (
-        token, user,
-        gr.update(visible=False), gr.update(visible=True),
-        f"Welcome back, **{user['username']}**! 👋", "", rows,
-    )
-
-
-def handle_register(email: str, username: str, password: str, confirm: str):
-    token, err = register(email, username, password, confirm, db)
-    if not token:
-        return (
-            None, None,
-            gr.update(visible=True), gr.update(visible=False),
-            "", f"❌ {err}", [],
-        )
-    user = get_user(token)
-    return (
-        token, user,
-        gr.update(visible=False), gr.update(visible=True),
-        f"🎉 Welcome, **{user['username']}**! Your account is ready.", "", [],
-    )
-
-
-def handle_logout(token: str):
-    logout(token)
-    return None, None, gr.update(visible=True), gr.update(visible=False), []
-
-
-# ---------------------------------------------------------------------------
-# Library handlers
-# ---------------------------------------------------------------------------
-
-def _library_rows(user_id: str):
-    videos = db.get_user_videos(user_id)
-    out = []
-    for v in videos:
-        dur = float(v.get("duration_s") or 0)
-        dur_str = f"{int(dur // 60)}m {int(dur % 60):02d}s"
-        added = str(v.get("added_at") or "")[:10]
-        out.append([v.get("video_id", ""), v.get("title") or "(no title)", dur_str, added])
-    return out
-
-
-def handle_add_video(url: str, user: dict | None):
-    if not user:
-        return "❌ Not logged in", [], url
-    url = (url or "").strip()
-    if not url:
-        return "⚠️ Please enter a YouTube URL", [], url
-    try:
-        meta = corpus.add_video(url)
-        db.add_user_video(
-            user["user_id"], meta.video_id,
-            getattr(meta, "title", ""),
-            getattr(meta, "duration_s", 0),
-            url,
-        )
-        rows = _library_rows(user["user_id"])
-        return f"✅ Added **{meta.video_id}**", rows, ""
-    except Exception as exc:  # noqa: BLE001
-        return f"❌ {exc}", [], url
-
-
-def handle_remove_video(video_id: str, user: dict | None):
-    if not user:
-        return "❌ Not logged in", [], video_id
-    video_id = (video_id or "").strip()
-    if not video_id:
-        return "⚠️ Enter a Video ID to remove", [], ""
-    db.remove_user_video(user["user_id"], video_id)
-    try:
-        corpus.remove_video(video_id)
-    except KeyError:
-        pass
-    rows = _library_rows(user["user_id"])
-    return f"🗑️ Removed **{video_id}**", rows, ""
-
-
-def handle_refresh_library(user: dict | None):
-    if not user:
-        return []
-    return _library_rows(user["user_id"])
-
-
-# ---------------------------------------------------------------------------
-# Chat handlers
-# ---------------------------------------------------------------------------
-
-def handle_chat(
-    question: str,
-    history: list,
-    vid_filter: str,
-    user: dict | None,
-    conv_id: str | None,
-):
-    if not user:
-        return history, question, "❌ Not logged in", conv_id
-    question = (question or "").strip()
-    if not question:
-        return history, "", "", conv_id
-
-    history = list(history or [])
-    history.append({"role": "user", "content": question})
-
-    # Determine which video IDs to scope the search to
-    video_ids: list[str] | None = None
-    if vid_filter and vid_filter.strip():
-        video_ids = [v.strip() for v in vid_filter.split(",") if v.strip()]
-    else:
-        ids = db.get_user_video_ids(user["user_id"])
-        video_ids = ids if ids else None
-
-    # Check if there are any videos in corpus
-    if not video_ids and not corpus.list_videos():
-        reply = (
-            "⚠️ Your library is currently empty!\n\n"
-            "Please navigate to the **📚 My Library** tab and add at least one YouTube video."
-        )
-        history.append({"role": "assistant", "content": reply})
-        return history, "", "No videos in library", conv_id
-
-    try:
-        ans = corpus.ask_corpus(question, k=6, video_ids=video_ids)
-        reply = ans.answer
-        status = f"⏱️ {ans.latency_s:.2f}s | 💰 ${ans.cost_usd:.5f}"
-    except Exception as exc:  # noqa: BLE001
-        reply = f"❌ Error: {exc}"
-        status = "An error occurred"
-
-    history.append({"role": "assistant", "content": reply})
-
-    # Persist conversation
-    if conv_id is None:
-        conv = db.create_conversation(user["user_id"], video_ids or [], title=question[:60])
-        conv_id = conv["id"]
-    db.append_message(conv_id, "user", question)
-    db.append_message(conv_id, "assistant", reply)
-
-    return history, "", status, conv_id
-
-
-def handle_clear_chat():
-    return [], "", None
-
-
-# ---------------------------------------------------------------------------
-# Research handlers
-# ---------------------------------------------------------------------------
-
-def handle_research(question: str, use_web: bool, use_arxiv: bool, user: dict | None):
-    if not user:
-        return "❌ Not logged in", ""
-    question = (question or "").strip()
-    if not question:
-        return "⚠️ Enter a research question", ""
-    agent = LearningAgent(
-        corpus,
-        AgentConfig(enable_web_search=use_web, enable_arxiv=use_arxiv, verbose=False),
-    )
-    try:
-        result = agent.run(question)
-        db.save_research(
-            user["user_id"], question, result.answer,
-            result.sources,
-            [{"tool": tc.tool_name, "args": tc.args} for tc in result.tool_calls],
-            result.total_latency_s, result.cost_usd,
-        )
-        tools_md = (
-            f"**Tools used:** {', '.join(tc.tool_name for tc in result.tool_calls)} "
-            f"| ⏱️ {result.total_latency_s:.1f}s | 💰 ${result.cost_usd:.5f}"
-        )
-        return result.answer, tools_md
-    except Exception as exc:  # noqa: BLE001
-        return f"❌ Research failed: {exc}", ""
-
-
-# ---------------------------------------------------------------------------
-# Study Guide handlers
-# ---------------------------------------------------------------------------
-
-def handle_study_guide(video_id: str, user: dict | None):
-    if not user:
-        return "❌ Not logged in", ""
-    video_id = (video_id or "").strip()
-    if not video_id:
-        return "⚠️ Enter a Video ID", ""
-    cached = db.get_study_guide(user["user_id"], video_id)
-    if cached:
-        return cached, "*(loaded from cache)*"
-    try:
-        guide = generate_study_guide_tool(corpus, video_id)
-        db.save_study_guide(user["user_id"], video_id, guide)
-        return guide, "*(freshly generated and cached)*"
-    except Exception as exc:  # noqa: BLE001
-        return f"❌ Error: {exc}", ""
-
-
-# ---------------------------------------------------------------------------
-# Quiz handlers
-# ---------------------------------------------------------------------------
-
-def handle_quiz(video_id: str, topic: str, n: int, user: dict | None):
-    if not user:
-        return "❌ Not logged in", ""
-    video_id = (video_id or "").strip()
-    if not video_id:
-        return "⚠️ Enter a Video ID", ""
-    try:
-        q = generate_quiz_tool(corpus, video_id, topic or "", int(n))
-        return q, q
-    except Exception as exc:  # noqa: BLE001
-        return f"❌ Error: {exc}", ""
-
-
-def handle_save_quiz(video_id: str, topic: str, quiz_text: str, user: dict | None):
-    if not user:
-        return "❌ Not logged in"
-    if not quiz_text or not quiz_text.strip():
-        return "⚠️ Generate a quiz first"
-    db.save_quiz(user["user_id"], (video_id or "").strip(), topic or "", quiz_text)
-    return "✅ Quiz saved to history!"
-
-
-# ---------------------------------------------------------------------------
-# Compare handler
-# ---------------------------------------------------------------------------
-
-def handle_compare(topic: str, vid_a: str, vid_b: str, user: dict | None):
-    if not user:
-        return "❌ Not logged in"
-    if not topic or not vid_a or not vid_b:
-        return "⚠️ Please fill in topic and both video IDs"
-    try:
-        return compare_videos_tool(corpus, topic.strip(), vid_a.strip(), vid_b.strip())
-    except Exception as exc:  # noqa: BLE001
-        return f"❌ Error: {exc}"
-
-
-# ---------------------------------------------------------------------------
-# Moment Search handler
-# ---------------------------------------------------------------------------
-
-def handle_moments(query: str, vid_filter: str, user: dict | None):
-    if not user:
-        return "❌ Not logged in"
-    query = (query or "").strip()
-    if not query:
-        return "⚠️ Enter a search query"
-    video_ids: list[str] | None = None
-    if vid_filter and vid_filter.strip():
-        video_ids = [v.strip() for v in vid_filter.split(",") if v.strip()]
-    else:
-        ids = db.get_user_video_ids(user["user_id"])
-        video_ids = ids if ids else None
-    try:
-        return search_corpus_tool(corpus, query, k=10, video_ids=video_ids)
-    except Exception as exc:  # noqa: BLE001
-        return f"❌ Error: {exc}"
-
-
-# ---------------------------------------------------------------------------
-# Web / ArXiv handlers
-# ---------------------------------------------------------------------------
-
-def handle_web_search(query: str):
-    query = (query or "").strip()
-    if not query:
-        return "⚠️ Enter a search query"
-    try:
-        return web_search_tool(query)
-    except Exception as exc:  # noqa: BLE001
-        return f"❌ Error: {exc}"
-
-
-def handle_arxiv(query: str):
-    query = (query or "").strip()
-    if not query:
-        return "⚠️ Enter a search query"
-    try:
-        return arxiv_search_tool(query)
-    except Exception as exc:  # noqa: BLE001
-        return f"❌ Error: {exc}"
-
-
-# ---------------------------------------------------------------------------
-# History handler
-# ---------------------------------------------------------------------------
-
-def handle_load_history(user: dict | None):
-    if not user:
-        return "Not logged in", [], [], []
-    stats = db.user_stats(user["user_id"])
-    stats_md = (
-        f"### 📊 Your Learning Stats\n\n"
-        f"| 📚 Videos | 💬 Conversations | 🔬 Research | 🧠 Quizzes |\n"
-        f"|:---------:|:----------------:|:-----------:|:---------:|\n"
-        f"| **{stats['videos']}** | **{stats['conversations']}** "
-        f"| **{stats['research']}** | **{stats['quizzes']}** |"
-    )
-    convs = [
-        [c["id"][:8] + "…", c["title"][:50], c["updated_at"][:16]]
-        for c in db.get_user_conversations(user["user_id"])
-    ]
-    res = [
-        [r["question"][:60], r["created_at"][:10], f"${r['cost_usd']:.5f}"]
-        for r in db.get_user_research(user["user_id"])
-    ]
-    quizzes = [
-        [q["video_id"], q["topic"] or "(general)", q["created_at"][:10]]
-        for q in db.get_user_quizzes(user["user_id"])
-    ]
-    return stats_md, convs, res, quizzes
-
-
-# ---------------------------------------------------------------------------
-# Dashboard layout
-# ---------------------------------------------------------------------------
-
-def build_dashboard() -> gr.Blocks:  # noqa: PLR0915 (many UI elements)
-    with gr.Blocks(title="🎓 YouTube AI Learning Assistant") as demo:
-
-        # ── Persistent state ──────────────────────────────────────────────
-        auth_token  = gr.State(None)   # session token or None
-        user_state  = gr.State(None)   # {"user_id", "username", "email"} or None
-        active_conv = gr.State(None)   # current conversation id
-        last_quiz   = gr.State("")     # quiz text for save button
-
-        # ══════════════════════════════════════════════════════════════════
-        # AUTH SECTION  (shown when logged out)
-        # ══════════════════════════════════════════════════════════════════
-        with gr.Group(visible=True, elem_classes="auth-card") as auth_section:
-            gr.Markdown(
-                "# 🎓 YouTube AI Learning Assistant\n"
-                "> **Learn smarter** — add any YouTube video and ask AI anything about it."
-            )
-            with gr.Tabs():
-                # ── Login tab ──
-                with gr.Tab("🔐 Login"):
-                    login_email    = gr.Textbox(label="Email", placeholder="you@example.com")
-                    login_password = gr.Textbox(label="Password", type="password")
-                    login_btn      = gr.Button("Login", variant="primary", size="lg")
-                    login_msg      = gr.Markdown("")
-
-                # ── Register tab ──
-                with gr.Tab("📝 Register"):
-                    reg_email    = gr.Textbox(label="Email", placeholder="you@example.com")
-                    reg_username = gr.Textbox(label="Username")
-                    reg_password = gr.Textbox(label="Password", type="password")
-                    reg_confirm  = gr.Textbox(label="Confirm Password", type="password")
-                    reg_btn      = gr.Button("Create Account", variant="primary", size="lg")
-                    reg_msg      = gr.Markdown("")
-
-        # ══════════════════════════════════════════════════════════════════
-        # MAIN DASHBOARD  (shown when logged in)
-        # ══════════════════════════════════════════════════════════════════
-        with gr.Group(visible=False) as main_section:
-
-            # ── Top bar ──
-            with gr.Row(equal_height=True):
-                gr.Markdown("# 🎓 YouTube AI Learning Assistant")
-                welcome_msg = gr.Markdown("", scale=3)
-                logout_btn  = gr.Button("🚪 Logout", size="sm", scale=0)
-
-            with gr.Tabs() as tabs:
-
-                # ─────────────────────────────────────────────────────────
-                # TAB 1 — My Library
-                # ─────────────────────────────────────────────────────────
-                with gr.Tab("📚 My Library"):
-                    gr.Markdown("### Add YouTube videos to your personal library")
-                    with gr.Row():
-                        video_url_input = gr.Textbox(
-                            label="YouTube URL",
-                            placeholder="https://www.youtube.com/watch?v=...",
-                            scale=5,
-                        )
-                        add_video_btn = gr.Button("➕ Add Video", variant="primary", scale=1)
-                    add_status = gr.Markdown("")
-
-                    gr.Markdown("### Your Video Library")
-                    video_table = gr.Dataframe(
-                        headers=["Video ID", "Title", "Duration", "Added"],
-                        datatype=["str", "str", "str", "str"],
-                        interactive=False,
-                        wrap=True,
-                    )
-                    with gr.Row():
-                        remove_video_id = gr.Textbox(
-                            label="Video ID to remove", scale=4,
-                            placeholder="e.g. dQw4w9WgXcQ",
-                        )
-                        remove_btn      = gr.Button("🗑️ Remove", variant="stop", scale=1)
-                    refresh_lib_btn = gr.Button("🔄 Refresh Library")
-
-                # ─────────────────────────────────────────────────────────
-                # TAB 2 — Ask & Chat
-                # ─────────────────────────────────────────────────────────
-                with gr.Tab("💬 Ask & Chat"):
-                    gr.Markdown(
-                        "Chat with AI about your videos. "
-                        "Leave the filter blank to search **all your videos**."
-                    )
-                    chat_video_filter = gr.Textbox(
-                        label="🎯 Scope to video IDs (comma-separated, leave blank for all)",
-                        placeholder="dQw4w9WgXcQ, abc123, ...",
-                    )
-                    chatbot = gr.Chatbot(
-                        label="Conversation",
-                        height=440,
-                        layout="bubble",
-                    )
-                    with gr.Row():
-                        chat_input = gr.Textbox(
-                            label="Your question",
-                            placeholder="Ask anything about your videos…",
-                            scale=5,
-                            lines=1,
-                        )
-                        chat_send = gr.Button("Send ▶", variant="primary", scale=1)
-                    with gr.Row():
-                        chat_clear = gr.Button("🗑️ Clear chat")
-                        chat_status = gr.Markdown("", scale=5)
-
-                # ─────────────────────────────────────────────────────────
-                # TAB 3 — Deep Research
-                # ─────────────────────────────────────────────────────────
-                with gr.Tab("🔬 Deep Research"):
-                    gr.Markdown(
-                        "### Agentic Research Mode\n"
-                        "The AI agent decomposes your question, calls multiple tools "
-                        "(corpus, web, ArXiv), and synthesises a comprehensive answer."
-                    )
-                    research_q = gr.Textbox(
-                        label="Research Question",
-                        lines=3,
-                        placeholder=(
-                            "e.g. Compare how AlphaFold works across both videos "
-                            "and verify with the original paper"
-                        ),
-                    )
-                    with gr.Row():
-                        use_web   = gr.Checkbox(label="🌐 Web Search", value=True)
-                        use_arxiv = gr.Checkbox(label="📄 ArXiv Papers", value=True)
-                    research_btn = gr.Button("🔬 Run Research", variant="primary")
-                    research_tools_used = gr.Markdown("")
-                    research_output     = gr.Markdown("", label="Research Result")
-
-                # ─────────────────────────────────────────────────────────
-                # TAB 4 — Study Guide
-                # ─────────────────────────────────────────────────────────
-                with gr.Tab("📖 Study Guide"):
-                    gr.Markdown(
-                        "### Auto-generated Study Guide\n"
-                        "Generates a structured study guide for a video and caches it "
-                        "so subsequent loads are instant."
-                    )
-                    sg_video_id = gr.Textbox(
-                        label="Video ID",
-                        placeholder="e.g. dQw4w9WgXcQ",
-                    )
-                    sg_btn      = gr.Button("📖 Generate Study Guide", variant="primary")
-                    sg_cache_note = gr.Markdown("")
-                    sg_output     = gr.Markdown("")
-
-                # ─────────────────────────────────────────────────────────
-                # TAB 5 — Quiz
-                # ─────────────────────────────────────────────────────────
-                with gr.Tab("🧠 Quiz"):
-                    gr.Markdown("### AI-Generated Quiz\nTest your knowledge on any video.")
-                    quiz_video_id = gr.Textbox(
-                        label="Video ID",
-                        placeholder="e.g. dQw4w9WgXcQ",
-                    )
-                    quiz_topic = gr.Textbox(
-                        label="Topic (optional)",
-                        placeholder="Leave blank for a general quiz",
-                    )
-                    quiz_n   = gr.Slider(minimum=3, maximum=15, value=5, step=1,
-                                         label="Number of Questions")
-                    quiz_btn = gr.Button("🧠 Generate Quiz", variant="primary")
-                    quiz_output   = gr.Markdown("")
-                    with gr.Row():
-                        quiz_save_btn = gr.Button("💾 Save Quiz to History")
-                        quiz_save_msg = gr.Markdown("")
-
-                # ─────────────────────────────────────────────────────────
-                # TAB 6 — Compare Videos
-                # ─────────────────────────────────────────────────────────
-                with gr.Tab("⚖️ Compare"):
-                    gr.Markdown(
-                        "### Side-by-Side Video Comparison\n"
-                        "Pick a topic and two video IDs — the AI explains what each "
-                        "video says and highlights differences."
-                    )
-                    cmp_topic = gr.Textbox(
-                        label="Topic to Compare",
-                        placeholder="e.g. gradient descent",
-                    )
-                    with gr.Row():
-                        cmp_vid_a = gr.Textbox(label="Video ID A", placeholder="dQw4w9WgXcQ")
-                        cmp_vid_b = gr.Textbox(label="Video ID B", placeholder="abc123xyz")
-                    cmp_btn    = gr.Button("⚖️ Compare Videos", variant="primary")
-                    cmp_output = gr.Markdown("")
-
-                # ─────────────────────────────────────────────────────────
-                # TAB 7 — Moment Search
-                # ─────────────────────────────────────────────────────────
-                with gr.Tab("🔍 Moment Search"):
-                    gr.Markdown(
-                        "### Find Exact Moments\n"
-                        "Semantic search across your library to surface the timestamps "
-                        "where a concept is discussed."
-                    )
-                    moment_query      = gr.Textbox(
-                        label="What do you want to find?",
-                        placeholder="e.g. backpropagation explained from scratch",
-                    )
-                    moment_vid_filter = gr.Textbox(
-                        label="Scope to video IDs (optional, comma-separated)",
-                        placeholder="Leave blank to search all your videos",
-                    )
-                    moment_btn    = gr.Button("🔍 Find Moments", variant="primary")
-                    moment_output = gr.Markdown("")
-
-                # ─────────────────────────────────────────────────────────
-                # TAB 8 — Web & ArXiv
-                # ─────────────────────────────────────────────────────────
-                with gr.Tab("🌐 Web & ArXiv"):
-                    gr.Markdown(
-                        "### External Knowledge Search\n"
-                        "Search the web or ArXiv independently of your video library."
-                    )
-                    ext_query = gr.Textbox(
-                        label="Search Query",
-                        placeholder="e.g. transformer attention mechanism survey",
-                    )
-                    with gr.Row():
-                        web_search_btn = gr.Button("🌐 Web Search", variant="primary")
-                        arxiv_btn      = gr.Button("📄 ArXiv Papers", variant="secondary")
-                    ext_output = gr.Markdown("")
-
-                # ─────────────────────────────────────────────────────────
-                # TAB 9 — History & Stats
-                # ─────────────────────────────────────────────────────────
-                with gr.Tab("📊 History"):
-                    refresh_stats_btn = gr.Button("🔄 Refresh")
-                    stats_panel       = gr.Markdown("")
-
-                    gr.Markdown("### 💬 Recent Conversations")
-                    conv_list = gr.Dataframe(
-                        headers=["ID", "Title", "Updated"],
-                        datatype=["str", "str", "str"],
-                        interactive=False, wrap=True,
-                    )
-                    gr.Markdown("### 🔬 Recent Research")
-                    research_list = gr.Dataframe(
-                        headers=["Question", "Date", "Cost"],
-                        datatype=["str", "str", "str"],
-                        interactive=False, wrap=True,
-                    )
-                    gr.Markdown("### 🧠 Quiz History")
-                    quiz_list = gr.Dataframe(
-                        headers=["Video", "Topic", "Date"],
-                        datatype=["str", "str", "str"],
-                        interactive=False, wrap=True,
-                    )
-
-        # ══════════════════════════════════════════════════════════════════
-        # EVENT WIRING
-        # ══════════════════════════════════════════════════════════════════
-
-        # Auth ─────────────────────────────────────────────────────────────
-        login_btn.click(
-            fn=handle_login,
-            inputs=[login_email, login_password],
-            outputs=[auth_token, user_state, auth_section, main_section,
-                     welcome_msg, login_msg, video_table],
-        )
-        login_password.submit(
-            fn=handle_login,
-            inputs=[login_email, login_password],
-            outputs=[auth_token, user_state, auth_section, main_section,
-                     welcome_msg, login_msg, video_table],
-        )
-
-        reg_btn.click(
-            fn=handle_register,
-            inputs=[reg_email, reg_username, reg_password, reg_confirm],
-            outputs=[auth_token, user_state, auth_section, main_section,
-                     welcome_msg, reg_msg, video_table],
-        )
-        reg_confirm.submit(
-            fn=handle_register,
-            inputs=[reg_email, reg_username, reg_password, reg_confirm],
-            outputs=[auth_token, user_state, auth_section, main_section,
-                     welcome_msg, reg_msg, video_table],
-        )
-
-        logout_btn.click(
-            fn=handle_logout,
-            inputs=[auth_token],
-            outputs=[auth_token, user_state, auth_section, main_section, video_table],
-        )
-
-        # Library ──────────────────────────────────────────────────────────
-        add_video_btn.click(
-            fn=handle_add_video,
-            inputs=[video_url_input, user_state],
-            outputs=[add_status, video_table, video_url_input],
-        )
-        video_url_input.submit(
-            fn=handle_add_video,
-            inputs=[video_url_input, user_state],
-            outputs=[add_status, video_table, video_url_input],
-        )
-        remove_btn.click(
-            fn=handle_remove_video,
-            inputs=[remove_video_id, user_state],
-            outputs=[add_status, video_table, remove_video_id],
-        )
-        refresh_lib_btn.click(
-            fn=handle_refresh_library,
-            inputs=[user_state],
-            outputs=[video_table],
-        )
-
-        # Chat ─────────────────────────────────────────────────────────────
-        chat_send.click(
-            fn=handle_chat,
-            inputs=[chat_input, chatbot, chat_video_filter, user_state, active_conv],
-            outputs=[chatbot, chat_input, chat_status, active_conv],
-        )
-        chat_input.submit(
-            fn=handle_chat,
-            inputs=[chat_input, chatbot, chat_video_filter, user_state, active_conv],
-            outputs=[chatbot, chat_input, chat_status, active_conv],
-        )
-        chat_clear.click(
-            fn=handle_clear_chat,
-            outputs=[chatbot, chat_status, active_conv],
-        )
-
-        # Research ─────────────────────────────────────────────────────────
-        research_btn.click(
-            fn=handle_research,
-            inputs=[research_q, use_web, use_arxiv, user_state],
-            outputs=[research_output, research_tools_used],
-        )
-
-        # Study Guide ──────────────────────────────────────────────────────
-        sg_btn.click(
-            fn=handle_study_guide,
-            inputs=[sg_video_id, user_state],
-            outputs=[sg_output, sg_cache_note],
-        )
-
-        # Quiz ─────────────────────────────────────────────────────────────
-        quiz_btn.click(
-            fn=handle_quiz,
-            inputs=[quiz_video_id, quiz_topic, quiz_n, user_state],
-            outputs=[quiz_output, last_quiz],
-        )
-        quiz_save_btn.click(
-            fn=handle_save_quiz,
-            inputs=[quiz_video_id, quiz_topic, last_quiz, user_state],
-            outputs=[quiz_save_msg],
-        )
-
-        # Compare ──────────────────────────────────────────────────────────
-        cmp_btn.click(
-            fn=handle_compare,
-            inputs=[cmp_topic, cmp_vid_a, cmp_vid_b, user_state],
-            outputs=[cmp_output],
-        )
-
-        # Moments ──────────────────────────────────────────────────────────
-        moment_btn.click(
-            fn=handle_moments,
-            inputs=[moment_query, moment_vid_filter, user_state],
-            outputs=[moment_output],
-        )
-
-        # Web / ArXiv ──────────────────────────────────────────────────────
-        web_search_btn.click(
-            fn=handle_web_search,
-            inputs=[ext_query],
-            outputs=[ext_output],
-        )
-        arxiv_btn.click(
-            fn=handle_arxiv,
-            inputs=[ext_query],
-            outputs=[ext_output],
-        )
-
-        # History ──────────────────────────────────────────────────────────
-        refresh_stats_btn.click(
-            fn=handle_load_history,
-            inputs=[user_state],
-            outputs=[stats_panel, conv_list, research_list, quiz_list],
-        )
-
-    return demo
-
-
-# ---------------------------------------------------------------------------
-# Entry point
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     demo = build_dashboard()
-    theme = gr.themes.Soft(
-        primary_hue="violet",
-        secondary_hue="blue",
-        neutral_hue="slate",
-    )
-    custom_css = """
-    .tab-nav button { font-size: 15px !important; }
-    .auth-card { max-width: 480px; margin: 60px auto; }
-    footer { display: none !important; }
-    """
-    demo.queue(default_concurrency_limit=4).launch(
-        server_name="0.0.0.0",
-        server_port=7861,
-        theme=theme,
-        css=custom_css,
-        show_error=True,
-        inbrowser=True,
+    demo.queue(default_concurrency_limit=4, max_size=32).launch(
+        server_name=os.getenv("GRADIO_SERVER_NAME", "127.0.0.1"),
+        server_port=int(os.getenv("DASHBOARD_PORT", "7861")),
+        theme=THEME, css=CSS, show_error=False,
+        inbrowser=env_bool("DASHBOARD_OPEN_BROWSER", True),
     )
