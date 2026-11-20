@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import time
 import sys
 import urllib.parse
 import urllib.request
@@ -166,17 +167,25 @@ def _ddgs_class():
         raise ToolError("Web search is unavailable: install the 'ddgs' package.") from exc
 
 
-def web_search_results(query: str, max_results: int = 3) -> list[dict]:
+def web_search_results(query: str, max_results: int = 3, retries: int = 1,
+                       retry_delay_s: float = 3.0) -> list[dict]:
     """Structured web results ``[{title, url, snippet}]``. Raises ToolError; [] means no results."""
     if not (query or "").strip():
         raise ToolError("Enter something to search for.")
     DDGS = _ddgs_class()
     max_results = max(1, min(int(max_results), 8))
-    try:
-        with DDGS() as ddgs:
-            raw = list(ddgs.text(query, max_results=max_results))[:max_results]
-    except Exception as exc:  # noqa: BLE001
-        raise ToolError(f"Web search failed ({type(exc).__name__}).") from exc
+    raw, last = None, None
+    for attempt in range(retries + 1):          # search engines throttle bursts: one short retry
+        try:
+            with DDGS() as ddgs:
+                raw = list(ddgs.text(query, max_results=max_results))[:max_results]
+            break
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            if attempt < retries:
+                time.sleep(retry_delay_s)
+    if raw is None:
+        raise ToolError(f"Web search failed ({type(last).__name__}).") from last
     out = []
     for r in raw:
         url = r.get("href") or r.get("url", "")

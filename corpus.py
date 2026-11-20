@@ -263,13 +263,13 @@ class VideoCorpus:
         return list(video_ids)
 
     def search(self, query: str, k: int = 6, video_ids: Sequence[str] | None = None,
-               fetch_k: int | None = None) -> list[CorpusHit]:
+               fetch_k: int | None = None, balanced: bool = False) -> list[CorpusHit]:
         scope = self._require_scope(video_ids)
         with self._lock:
             ids = [v for v in scope if v in self._rags]
         if not ids:
             return []
-        docs = self._retriever.search(query, k=k, video_ids=ids)
+        docs = self._retriever.search(query, k=k, video_ids=ids, balanced=balanced)
         return [CorpusHit(video_id=d.metadata.get("video_id", ""),
                           video_title=d.metadata.get("video_title", ""), doc=d,
                           rrf_score=float(d.metadata.get("rerank_score",
@@ -284,7 +284,8 @@ class VideoCorpus:
     def ask_corpus(self, question: str, k: int = 6, video_ids: Sequence[str] | None = None,
                    history: Sequence[str] | None = None, max_output_tokens: int = 800,
                    request_timeout_s: float = 60.0, max_context_chars: int = 16_000,
-                   citation_tolerance_s: float = 5.0, session_id: str | None = None) -> CorpusAnswer:
+                   citation_tolerance_s: float = 5.0, session_id: str | None = None,
+                   balanced: bool = False) -> CorpusAnswer:
         """Answer across the videos in ``video_ids`` with validated, attributable citations."""
         scope = self._require_scope(video_ids)
         question = (question or "").strip()
@@ -309,7 +310,7 @@ class VideoCorpus:
 
         budget.check("retrieval")
         t1 = time.perf_counter()
-        hits = self.search(query, k=k, video_ids=scope)
+        hits = self.search(query, k=k, video_ids=scope, balanced=balanced)
         t2 = time.perf_counter()
 
         if not hits:

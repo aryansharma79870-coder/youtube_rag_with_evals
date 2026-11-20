@@ -129,7 +129,24 @@ class GlobalRetriever:
         return Document(page_content=doc.page_content, metadata=dict(doc.metadata))
 
     # -- search
-    def search(self, query: str, k: int, video_ids: Sequence[str]) -> list[Document]:
+    def balanced_search(self, query: str, k: int, ids: Sequence[str]) -> list[Document]:
+        """Comparison questions: every video contributes its own best passages.
+
+        A single global ranking lets the most query-similar video take every slot, so "do A and B
+        agree?" retrieves only A. Here each video runs its own (evaluated) retriever and the
+        results are interleaved, so each video is represented. Measured by evidence_recall@k on
+        the multi-video eval (comparison rows).
+        """
+        per_video = max(2, -(-k // len(ids)))            # ceil(k / n), at least 2 each
+        lists = [[self._label(d, vid) for d in self.rags[vid].retrieve(query, k=per_video)] for vid in ids]
+        out = []
+        for rank in range(per_video):
+            for docs in lists:
+                if rank < len(docs):
+                    out.append(docs[rank])
+        return out[:max(k, 2 * len(ids))]
+
+    def search(self, query: str, k: int, video_ids: Sequence[str], balanced: bool = False) -> list[Document]:
         ids = tuple(dict.fromkeys(v for v in video_ids if v in self.rags))
         if not ids or not (query or "").strip():
             return []
@@ -137,6 +154,8 @@ class GlobalRetriever:
         if len(ids) == 1:                                   # the evaluated single-video path
             vid = ids[0]
             return [self._label(d, vid) for d in self.rags[vid].retrieve(query, k=k)]
+        if balanced:
+            return self.balanced_search(query, k, ids)
 
         # ---- one global candidate pool
         owner: dict[str, str] = {}

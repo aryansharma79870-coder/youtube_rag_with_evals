@@ -244,3 +244,29 @@ def test_compare_through_the_library_cites_both_videos(library):
     assert "[A " in prompt and "[B " in prompt and "Agreements" in out
     with pytest.raises(NotInLibrary):
         library.compare(uid, "t", VID_A, "ZZZZZZZZZZZ")
+
+
+def test_web_search_retries_once_after_a_throttling_error(monkeypatch):
+    attempts = []
+
+    class Flaky:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def text(self, q, max_results=3):
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise RuntimeError("Ratelimit")
+            return [{"title": "T", "body": "snippet", "href": "https://example.org"}]
+    monkeypatch.setitem(sys.modules, "ddgs", types.SimpleNamespace(DDGS=Flaky))
+    out = tools.web_search_results("q", 2, retry_delay_s=0)
+    assert len(attempts) == 2 and out[0]["url"] == "https://example.org"
+
+    class Down(Flaky):
+        def text(self, q, max_results=3):
+            attempts.append(1)
+            raise RuntimeError("Ratelimit")
+    attempts.clear()
+    monkeypatch.setitem(sys.modules, "ddgs", types.SimpleNamespace(DDGS=Down))
+    with pytest.raises(ToolError):
+        tools.web_search_results("q", 2, retry_delay_s=0)
+    assert len(attempts) == 2                      # bounded: exactly one retry

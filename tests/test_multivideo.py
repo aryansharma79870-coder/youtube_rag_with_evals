@@ -84,3 +84,24 @@ def test_mmr_handles_flat_scores_and_small_pools():
     flat = mmr_select([("a", docs[0], 0.016), ("b", docs[1], 0.016)], k=5)
     assert len(flat) == 2
     assert mmr_select([], k=3) == []
+
+
+def test_balanced_search_gives_every_video_a_share(make_corpus):
+    """Comparison questions: a global ranking can hand every slot to one video."""
+    corpus = make_corpus()
+    for vid in (VID_A, VID_B, VID_C):
+        corpus.add_video(vid)
+    q = "kubernetes pods sourdough starter matrix multiplication"
+    balanced = corpus.search(q, k=6, video_ids=[VID_A, VID_B, VID_C], balanced=True)
+    assert {h.video_id for h in balanced} == {VID_A, VID_B, VID_C}
+    order = [h.video_id for h in balanced][:3]
+    assert sorted(order) == sorted([VID_A, VID_B, VID_C])          # interleaved, not grouped
+    single = corpus.search(q, k=3, video_ids=[VID_A], balanced=True)
+    assert all(h.video_id == VID_A for h in single)                  # one video: unchanged path
+
+
+def test_comparison_wording_is_detected():
+    from escalation import is_multi_video_question
+    assert is_multi_video_question("Do Demis and Mark give similar advice?")
+    assert is_multi_video_question("Is this the same as what the other video says?")
+    assert not is_multi_video_question("What prices did Zuckerberg give for the Quest 3S?")

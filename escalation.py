@@ -36,7 +36,8 @@ TIERS = ("video", "library", "related", "web")
 # from one video would otherwise be "supported" and stop the escalation too early.
 _MULTI_VIDEO_RE = re.compile(
     r"\b(both|each (video|interview|of)|compare|comparison|differ|difference|agree|disagree|"
-    r"which of my videos|my (other )?videos|across (my|the) videos|the two (videos|interviews))\b", re.I)
+    r"which of my videos|my (other )?videos|across (my|the) videos|the two (videos|interviews)|"
+    r"similar|the same|versus|vs\.?)\b", re.I)
 
 
 def is_multi_video_question(question: str) -> bool:
@@ -104,6 +105,9 @@ class EscalatingAnswerer:
 
     # ------------------------------------------------------------------ tiers
     def _ask_videos(self, question, ids, history, **kw):
+        # Per-video "balanced" retrieval is available (corpus.ask_corpus(balanced=True)) but OFF:
+        # on the multi-video eval it did not improve comparison questions (x04/x05 unchanged,
+        # overall evidence_recall@6 0.843 -> 0.815), so the measured global ranking stays default.
         return self.corpus.ask_corpus(question, video_ids=list(ids), history=history, **kw)
 
     def _web_answer(self, question: str, budget_s: float):

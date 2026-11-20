@@ -29,6 +29,7 @@ load_dotenv()
 from .common import read_jsonl, table, write_jsonl
 from .config import DATASETS, RUNS
 from .metrics_escalation import answer_row, retrieval_row, summarize
+from escalation import is_multi_video_question
 
 DATASET = DATASETS / "multivideo_candidates.jsonl"
 
@@ -49,6 +50,9 @@ def load_rows(path: Path, max_questions: int | None, reviewed_only: bool):
 def run(args):
     os.environ["RAG_LOG"] = "0"
     rows = load_rows(Path(args.dataset), args.max_questions, args.reviewed_only)
+    if args.ids:
+        wanted = {i.strip() for i in args.ids.split(",")}
+        rows = [r for r in rows if r["id"] in wanted]
     videos = sorted({v for r in rows for v in r["library"]})
     corpus = build_corpus(args.chroma_dir)
     for vid in videos:
@@ -59,7 +63,8 @@ def run(args):
         for r in rows:
             if not r.get("evidence_by_video"):
                 continue
-            hits = corpus.search(r["question"], k=args.k, video_ids=r["library"])
+            balanced = args.balanced and is_multi_video_question(r["question"])
+            hits = corpus.search(r["question"], k=args.k, video_ids=r["library"], balanced=balanced)
             m = retrieval_row(hits, r, args.k)
             per_q[r["id"]] = m
             details.append({"id": r["id"], "question": r["question"], **m,
@@ -102,7 +107,8 @@ def run(args):
     summary = {"label": args.label, "timestamp": datetime.now().isoformat(timespec="seconds"),
                "mode": args.mode, "dataset": str(args.dataset), "n_rows": len(rows),
                "n_reviewed_rows": sum(bool(r.get("reviewed")) for r in rows),
-               "k": args.k, "metrics": metrics}
+               "k": args.k, "balanced": bool(getattr(args, "balanced", False)),
+               "ids": args.ids or "all", "metrics": metrics}
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     (run_dir / "per_question.json").write_text(json.dumps(per_q, indent=2), encoding="utf-8")
     write_jsonl(run_dir / "details.jsonl", details)
@@ -120,6 +126,9 @@ def main():
     p.add_argument("--k", type=int, default=6)
     p.add_argument("--max-questions", type=int, default=None)
     p.add_argument("--reviewed-only", action="store_true")
+    p.add_argument("--ids", default="", help="comma-separated question ids to run (default: all)")
+    p.add_argument("--balanced", action="store_true",
+                   help="retrieval mode: per-video balanced search for comparison questions")
     p.add_argument("--judge", action="store_true")
     p.add_argument("--no-web", action="store_true")
     p.add_argument("--request-timeout", type=float, default=90.0)

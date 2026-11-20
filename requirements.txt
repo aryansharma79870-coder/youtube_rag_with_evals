@@ -12,7 +12,7 @@ pydantic==2.14.2
 pytest==9.2.0
 numpy>=1.26
 mcp>=2.3.0
-duckduckgo-search>=6.0
+ddgs>=9.0          # successor of duckduckgo-search (old package returns irrelevant results)
 bcrypt>=4.0
 
 
