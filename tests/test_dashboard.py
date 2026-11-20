@@ -318,3 +318,71 @@ def test_login_warmup_thread_runs_only_when_enabled(library, monkeypatch):
     on = DashboardApp(db=library.db, corpus=library.corpus, library=library, auth=AuthManager())
     login(on, "carol@example.com", "carol")
     assert len(started) == 1
+
+
+# ------------------------------------------------------------------ notes / lesson plan / flashcards
+def _studio_llm():
+    import re as _re
+
+    def respond(prompt):
+        stamps = _re.findall(r"^\[(\d{1,2}:\d{2})\]", prompt.split("Transcript part:")[-1], flags=_re.M)
+        if "lesson plan" in prompt:
+            return ("OBJECTIVES:\n- Learn the basics\nSTEPS:\n"
+                    "1. [00:00-00:30] Start | Activity: watch | Check: What is it?\n"
+                    "2. [00:30-01:00] Next | Activity: note | Check: Why?")
+        if "flashcards" in prompt:
+            return "\n".join(f"Q: Card at {s}? | A: Answer | [{s}]" for s in stamps[:2])
+        return "\n".join(f"- [{s}] note at {s}" for s in stamps[:3])
+    return FnLLM(respond)
+
+
+def test_learning_handlers_return_files_quality_and_are_wired(app):
+    demo = app.build()
+    outputs = {f.name: len(f.outputs) for f in demo.fns.values()}
+    token, uid = login(app)
+    app.add_video(URL_A, token)
+    app.library._llm = _studio_llm()
+
+    md, line, file_upd = app.make_notes(VID_A, token)
+    assert len((md, line, file_upd)) == outputs["make_notes"]
+    assert md.startswith("# Notes:") and "notes" in line and file_upd["visible"] is True
+    assert open(file_upd["value"], encoding="utf-8").read() == md
+
+    plan = app.make_plan(VID_A, token)
+    assert len(plan) == outputs["make_plan"] and "Learning objectives" in plan[0] and "in order: yes" in plan[1]
+
+    cards = app.make_cards(VID_A, token)
+    assert len(cards) == outputs["make_cards"]
+    tsv = open(cards[2]["value"], encoding="utf-8").read()
+    assert tsv.count("\t") >= 2 and f"https://youtu.be/{VID_A}?t=" in tsv
+
+    kinds = sorted(a["kind"] for a in app.db.list_artifacts(uid))
+    assert kinds == ["flashcards", "lesson_plan", "notes"]
+    assert "| **3** |" in app.load_history(token)[0]
+
+
+def test_learning_features_respect_isolation_and_fail_honestly(app):
+    ta, ua = login(app)
+    tb, ub = login(app, "bob@example.com", "bob")
+    app.add_video(URL_A, ta)
+    app.library._llm = _studio_llm()
+    for handler in (app.make_notes, app.make_plan, app.make_cards):
+        with pytest.raises(gr.Error):
+            handler(VID_A, tb)                       # not bob's video
+        with pytest.raises(gr.Error):
+            handler("", ta)                          # nothing selected
+    app.library._llm = FnLLM(lambda p: "no structured output")
+    with pytest.raises(gr.Error):
+        app.make_notes(VID_A, ta)
+    assert app.db.list_artifacts(ua) == [] and app.db.list_artifacts(ub) == []
+    aid = app.db.save_artifact(ua, VID_A, "notes", "# n")
+    assert app.db.get_artifact(aid, ub) is None and app.db.get_artifact(aid, ua)["content"] == "# n"
+
+
+def test_chat_escalation_switch_labels_the_answer_tier(app):
+    token, _ = login(app)
+    app.add_video(URL_A, token)
+    app.library.corpus._llm = FnLLM(lambda p: "AlphaTensor speeds up matrix multiplication [1].")
+    history, _, status, panel, conv, _ = app.send_chat("what is alphatensor?", [], None, token, None, {}, True)
+    assert "From your selected video" in history[-1]["content"]
+    assert "Answered from **video**" in status and conv

@@ -27,6 +27,7 @@ from agent_tools import (
 )
 from config import env_float
 from corpus import CorpusAnswer, VideoCorpus
+from escalation import EscalatedAnswer, EscalatingAnswerer
 from database import DB
 from errors import UserFacingError
 from ingestion import extract_video_id
@@ -158,6 +159,36 @@ class LibraryService:
                                sources=[s.__dict__ for s in answer.sources])
         return ChatTurn(conversation_id, answer)
 
+    def ask_escalating(self, user_id: str, question: str, conversation_id: str | None = None,
+                       requested_ids: Sequence[str] | None = None, history: Sequence[str] | None = None,
+                       allow_web: bool = True, allow_related: bool = True,
+                       answerer: EscalatingAnswerer | None = None, **ask_kwargs) -> tuple[str, EscalatedAnswer]:
+        """Answer from the selected videos, widening to the rest of the library, related videos and
+        the web only when the narrower tier cannot support an answer. Scope rules are unchanged:
+        tiers 1-2 only ever see this user's own videos."""
+        library = self._require_nonempty(user_id, None)
+        scope = self.scope(user_id, requested_ids) if requested_ids else library
+        if requested_ids and not scope:
+            raise NotInLibrary("None of the selected videos are in your library.")
+        ready = set(self._ready_ids(user_id, library))
+        if conversation_id is not None and self.db.get_conversation(conversation_id, user_id) is None:
+            raise NotInLibrary("That conversation was not found.")
+        if answerer is None:
+            from agent_tools import web_search_results
+            import youtube_search
+            answerer = EscalatingAnswerer(
+                self.corpus, llm=self._llm, web_search=web_search_results if allow_web else None,
+                related_search=(youtube_search.search_videos
+                                if allow_related and youtube_search.available() else None))
+        result = answerer.answer(question, [v for v in scope if v in ready],
+                                 [v for v in library if v in ready], history=history, **ask_kwargs)
+        if conversation_id is None:
+            conversation_id = self.db.create_conversation(user_id, list(scope), title=question[:60])["id"]
+        self.db.append_message(conversation_id, user_id, "user", question)
+        self.db.append_message(conversation_id, user_id, "assistant", result.answer,
+                               sources=result.sources)
+        return conversation_id, result
+
     def get_conversation(self, user_id: str, conversation_id: str) -> dict | None:
         return self.db.get_conversation(conversation_id, user_id)
 
@@ -205,6 +236,40 @@ class LibraryService:
         self._ready_ids(user_id, [video_a, video_b])
         return compare_videos_tool(self.corpus, topic, video_a, video_b, llm=self._llm,
                                    scope=self.video_ids(user_id), deadline=studio_deadline())
+
+    # ------------------------------------------------------------------ learning artifacts
+    def _title(self, video_id: str) -> str:
+        meta = self.corpus.get_meta(video_id)
+        return meta.title if meta else video_id
+
+    def notes(self, user_id: str, video_id: str):
+        """Timestamped notes for the whole video; saved to the user's history. Returns (Notes, id)."""
+        from learning import generate_notes, notes_quality
+        self._require_owned(user_id, video_id)
+        self._ready_ids(user_id, [video_id])
+        notes = generate_notes(self.corpus, video_id, llm=self._llm, title=self._title(video_id),
+                               deadline=studio_deadline(), video_ids=self.video_ids(user_id))
+        aid = self.db.save_artifact(user_id, video_id, "notes", notes.to_markdown(), notes_quality(notes))
+        return notes, aid
+
+    def lesson_plan(self, user_id: str, video_id: str):
+        from learning import generate_lesson_plan, plan_quality
+        self._require_owned(user_id, video_id)
+        self._ready_ids(user_id, [video_id])
+        plan = generate_lesson_plan(self.corpus, video_id, llm=self._llm, title=self._title(video_id),
+                                    deadline=studio_deadline(), video_ids=self.video_ids(user_id))
+        aid = self.db.save_artifact(user_id, video_id, "lesson_plan", plan.to_markdown(), plan_quality(plan))
+        return plan, aid
+
+    def flashcards(self, user_id: str, video_id: str):
+        from learning import deck_quality, generate_flashcards
+        self._require_owned(user_id, video_id)
+        self._ready_ids(user_id, [video_id])
+        deck = generate_flashcards(self.corpus, video_id, llm=self._llm, title=self._title(video_id),
+                                   deadline=studio_deadline(), video_ids=self.video_ids(user_id))
+        meta = {**deck_quality(deck), "anki_tsv": deck.to_anki_tsv()}
+        aid = self.db.save_artifact(user_id, video_id, "flashcards", deck.to_markdown(), meta)
+        return deck, aid
 
     # ------------------------------------------------------------------ research
     def research(self, user_id: str, question: str, use_web: bool = True, use_arxiv: bool = True,

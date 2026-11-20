@@ -166,26 +166,32 @@ def _ddgs_class():
         raise ToolError("Web search is unavailable: install the 'ddgs' package.") from exc
 
 
-def web_search_tool(query: str, max_results: int = 3) -> str:
-    """Search the web (DuckDuckGo). Raises ToolError on failure; an empty result is a valid answer."""
+def web_search_results(query: str, max_results: int = 3) -> list[dict]:
+    """Structured web results ``[{title, url, snippet}]``. Raises ToolError; [] means no results."""
     if not (query or "").strip():
         raise ToolError("Enter something to search for.")
     DDGS = _ddgs_class()
-    max_results = max(1, min(int(max_results), 5))
+    max_results = max(1, min(int(max_results), 8))
     try:
         with DDGS() as ddgs:
-            results = list(ddgs.text(query, max_results=max_results))[:max_results]
+            raw = list(ddgs.text(query, max_results=max_results))[:max_results]
     except Exception as exc:  # noqa: BLE001
         raise ToolError(f"Web search failed ({type(exc).__name__}).") from exc
+    out = []
+    for r in raw:
+        url = r.get("href") or r.get("url", "")
+        snippet = (r.get("body") or r.get("snippet") or "").strip()
+        if url and snippet:
+            out.append({"title": (r.get("title") or url).strip(), "url": url, "snippet": snippet[:600]})
+    return out
+
+
+def web_search_tool(query: str, max_results: int = 3) -> str:
+    """Search the web (DuckDuckGo). Raises ToolError on failure; an empty result is a valid answer."""
+    results = web_search_results(query, max_results)
     if not results:
         return "Web search returned no results."
-    parts = []
-    for r in results:
-        title = r.get("title", "No title")
-        snippet = (r.get("body") or r.get("snippet") or "")[:400]
-        url = r.get("href") or r.get("url", "")
-        parts.append(f"[Web: {url}]\n{title}\n{snippet}\n")
-    return "\n".join(parts)
+    return "\n".join(f"[Web: {r['url']}]\n{r['title']}\n{r['snippet'][:400]}\n" for r in results)
 
 
 # ---------------------------------------------------------------------------

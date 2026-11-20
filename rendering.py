@@ -46,8 +46,12 @@ def render_sources_md(sources: Sequence, only: Iterable[int] | None = None, max_
         n = int(_src(s, "n"))
         if wanted is not None and n not in wanted:
             continue
-        clock = format_clock(_src(s, "start_s")) or "video"
+        kind = _src(s, "kind", "video")
+        clock = "web" if kind == "web" else (format_clock(_src(s, "start_s")) or "video")
         title = _esc_md(str(_src(s, "title") or _src(s, "video_id") or "video"))[:80]
+        tier = _src(s, "tier")
+        if tier in ("library", "related"):
+            clock += " · " + ("another video" if tier == "library" else "related video")
         excerpt = _esc_md((_src(s, "excerpt") or "")[:max_chars])
         if len(_src(s, "excerpt") or "") > max_chars:
             excerpt += "…"
@@ -57,11 +61,19 @@ def render_sources_md(sources: Sequence, only: Iterable[int] | None = None, max_
     return "\n".join(lines)
 
 
+TIER_BADGES = {"video": "From your selected video(s)", "library": "From another video in your library",
+               "both": "From your selected video and another in your library",
+               "related": "From a related YouTube video (not in your library)",
+               "web": "From the web - your videos did not cover this", "none": "Not found"}
+
+
 def render_chat_answer(answer: str, sources: Sequence, citations: dict | None = None,
-                       show_metrics: str = "") -> str:
+                       show_metrics: str = "", tier: str | None = None) -> str:
     """Answer with clickable markers plus a Sources list of the excerpts actually cited."""
     abstained = bool((citations or {}).get("abstained"))
     text = link_citations(answer, sources)
+    if tier:
+        text = f"*{TIER_BADGES.get(tier, tier)}*\n\n" + text
     cited = (citations or {}).get("markers") or []
     if not abstained and sources:
         body = render_sources_md(sources, only=cited or [int(_src(sources[0], "n"))])

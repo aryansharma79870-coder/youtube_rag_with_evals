@@ -97,6 +97,12 @@ class DB:
                 UNIQUE(user_id, video_id)
             );
             CREATE INDEX IF NOT EXISTS idx_user_videos_video ON user_videos(video_id);
+            CREATE TABLE IF NOT EXISTS learning_artifacts (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                video_id TEXT NOT NULL, kind TEXT NOT NULL, content TEXT NOT NULL,
+                meta TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL
+            );
             """)
             self._migrate()
             self._con.commit()
@@ -318,6 +324,39 @@ class DB:
             "SELECT video_id, content, created_at FROM study_guide_cache WHERE user_id=? "
             "ORDER BY created_at DESC LIMIT ?", (user_id, limit))]
 
+    # ------------------------------------------------------------------ learning artifacts
+    ARTIFACT_KINDS = ("notes", "lesson_plan", "flashcards")
+
+    def save_artifact(self, user_id: str, video_id: str, kind: str, content: str,
+                      meta: dict | None = None) -> str:
+        if kind not in self.ARTIFACT_KINDS:
+            raise ValueError(f"unknown artifact kind {kind!r}")
+        if not (content or "").strip():
+            raise ValueError("refusing to save an empty artifact")
+        aid = self._uid()
+        self._run("INSERT INTO learning_artifacts(id,user_id,video_id,kind,content,meta,created_at) "
+                  "VALUES(?,?,?,?,?,?,?)",
+                  (aid, user_id, video_id, kind, content, json.dumps(meta or {}), self._now()))
+        return aid
+
+    def get_artifact(self, artifact_id: str, user_id: str) -> Optional[dict]:
+        row = self._fetch("SELECT * FROM learning_artifacts WHERE id=? AND user_id=?",
+                          (artifact_id, user_id), one=True)
+        if not row:
+            return None
+        d = dict(row)
+        d["meta"] = json.loads(d["meta"])
+        return d
+
+    def list_artifacts(self, user_id: str, kind: str | None = None, limit: int = 30) -> list[dict]:
+        sql = "SELECT id, video_id, kind, created_at FROM learning_artifacts WHERE user_id=?"
+        params: list = [user_id]
+        if kind:
+            sql += " AND kind=?"
+            params.append(kind)
+        rows = self._fetch(sql + " ORDER BY created_at DESC LIMIT ?", (*params, limit))
+        return [dict(r) for r in rows]
+
     # ------------------------------------------------------------------ analytics
     def user_stats(self, user_id: str) -> dict:
         def count(table: str) -> int:
@@ -325,4 +364,4 @@ class DB:
                                (user_id,), one=True)["n"]
         return {"videos": count("user_videos"), "conversations": count("conversations"),
                 "research": count("research_history"), "quizzes": count("quiz_history"),
-                "study_guides": count("study_guide_cache")}
+                "study_guides": count("study_guide_cache"), "artifacts": count("learning_artifacts")}

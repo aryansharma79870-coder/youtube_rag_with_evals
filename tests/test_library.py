@@ -128,7 +128,8 @@ def test_study_guide_quiz_research_records_are_private(library, two_users):
     qid = library.db.save_quiz(alice, VID_A, "t", "[]x")
     assert library.db.get_quiz(qid, bob) is None
     stats = library.db.user_stats(bob)
-    assert stats == {"videos": 0, "conversations": 0, "research": 0, "quizzes": 0, "study_guides": 0}
+    assert stats == {"videos": 0, "conversations": 0, "research": 0, "quizzes": 0, "study_guides": 0,
+                     "artifacts": 0}
 
 
 def test_research_agent_is_scoped_to_the_users_library(db, make_corpus, two_users):

@@ -52,10 +52,16 @@ RESET_VALUES: list[tuple[str, Any]] = [
     ("stats", ""), ("conv_dd", gr.update(choices=[], value=None)), ("research_dd", gr.update(choices=[], value=None)),
     ("quiz_dd", gr.update(choices=[], value=None)), ("guide_dd", gr.update(choices=[], value=None)),
     ("history_view", ""),
+    ("notes_video", gr.update(choices=[], value=None)), ("notes_out", ""), ("notes_q", ""),
+    ("notes_file", gr.update(value=None, visible=False)),
+    ("plan_video", gr.update(choices=[], value=None)), ("plan_out", ""), ("plan_q", ""),
+    ("plan_file", gr.update(value=None, visible=False)),
+    ("cards_video", gr.update(choices=[], value=None)), ("cards_out", ""), ("cards_q", ""),
+    ("cards_file", gr.update(value=None, visible=False)), ("cards_md_file", gr.update(value=None, visible=False)),
 ]
 
 LIB_COMPONENTS = ["library_html", "remove_dd", "chat_scope", "sg_video", "quiz_video",
-                  "cmp_a", "cmp_b", "moment_scope"]
+                  "cmp_a", "cmp_b", "moment_scope", "notes_video", "plan_video", "cards_video"]
 ENTER_COMPONENTS = ["token", "auth_section", "main_section", "welcome", "auth_msg"] + LIB_COMPONENTS
 HISTORY_COMPONENTS = ["stats", "conv_dd", "research_dd", "quiz_dd", "guide_dd"]
 
@@ -110,9 +116,15 @@ class DashboardApp:
     def _lib_updates(self, user_id: str) -> tuple:
         rows = self.library.list_videos(user_id)
         choices = [((r.get("title") or r["video_id"])[:70], r["video_id"]) for r in rows]
-        pick = gr.update(choices=choices)
-        return (video_cards_html(rows), gr.update(choices=choices, value=None), pick, pick, pick,
-                pick, pick, pick)
+        out = []
+        for name in LIB_COMPONENTS:            # one entry per LIB_COMPONENTS name, in order
+            if name == "library_html":
+                out.append(video_cards_html(rows))
+            elif name == "remove_dd":
+                out.append(gr.update(choices=choices, value=None))
+            else:
+                out.append(gr.update(choices=choices))
+        return tuple(out)
 
     # ================================================================== auth / session
     def _enter(self, token: str, user: dict) -> tuple:
@@ -186,7 +198,7 @@ class DashboardApp:
         return f"{ans.latency_s:.1f}s · {ans.input_tokens} in / {ans.output_tokens} out tokens · ${ans.cost_usd:.6f}"
 
     def send_chat(self, question: str, history: list | None, scope: list | None,
-                  token: str, conv_id: str | None, iids: dict | None) -> tuple:
+                  token: str, conv_id: str | None, iids: dict | None, escalate: bool = False) -> tuple:
         user = self._user(token)
         question = (question or "").strip()
         history = list(history or [])
@@ -196,6 +208,8 @@ class DashboardApp:
         prior = conversation_history(history)
         history.append({"role": "user", "content": question})
         try:
+            if escalate:
+                return self._send_escalating(user, question, history, scope, conv_id, iids, prior)
             turn = self.library.ask(user["user_id"], question, conv_id, scope or None, prior)
         except Exception as exc:  # noqa: BLE001 - shown in the thread, input kept for a retry
             history.append({"role": "assistant", "content": f"**Could not answer that.**\n\n{friendly_error(exc)}"})
@@ -213,6 +227,15 @@ class DashboardApp:
         status = (f"{n_cited} cited · {len(ans.sources)} retrieved · {ans.latency_s:.1f}s"
                   if not ans.abstained else f"No supporting excerpt found · {ans.latency_s:.1f}s")
         return history, "", status, panel, turn.conversation_id, iids
+
+    def _send_escalating(self, user, question, history, scope, conv_id, iids, prior) -> tuple:
+        conv_id, ans = self.library.ask_escalating(user["user_id"], question, conv_id, scope or None, prior)
+        history.append({"role": "assistant", "content": render_chat_answer(
+            ans.answer, ans.sources, ans.citations, tier=ans.tier)})
+        cited = (ans.citations or {}).get("markers") or None
+        panel = sources_panel_html([] if ans.tier == "none" else ans.sources, cited)
+        path = " > ".join(f"{a.tier}:{a.status}" for a in ans.attempts)
+        return history, "", f"Answered from **{ans.tier}** · {ans.latency_s:.1f}s · {path}", panel, conv_id, iids
 
     def clear_chat(self) -> tuple:
         return [], "", None, {}, EMPTY_SOURCES, ""
@@ -310,6 +333,64 @@ class DashboardApp:
         except Exception as exc:  # noqa: BLE001
             raise self._toast(exc) from exc
 
+    # ================================================================== learning artifacts
+    def _export(self, filename: str, content: str) -> str:
+        if not getattr(self, "_export_dir", None):
+            import tempfile
+            self._export_dir = tempfile.mkdtemp(prefix="ytrc_exports_")
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", filename)
+        path = os.path.join(self._export_dir, safe)
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(content)
+        return path
+
+    def make_notes(self, video_id: str, token: str) -> tuple:
+        from learning import notes_quality
+        user = self._user(token)
+        if not video_id:
+            raise gr.Error("Choose a video first.")
+        try:
+            notes, _ = self.library.notes(user["user_id"], video_id)
+        except Exception as exc:  # noqa: BLE001
+            raise self._toast(exc) from exc
+        q = notes_quality(notes)
+        line = (f"{q['items']} notes · {q['timestamp_validity']:.0%} of timestamps valid · "
+                f"covers {q['coverage@10']:.0%} of the video · {notes.dropped} invalid dropped")
+        path = self._export(f"notes_{video_id}.md", notes.to_markdown())
+        return notes.to_markdown(), line, gr.update(value=path, visible=True)
+
+    def make_plan(self, video_id: str, token: str) -> tuple:
+        from learning import plan_quality
+        user = self._user(token)
+        if not video_id:
+            raise gr.Error("Choose a video first.")
+        try:
+            plan, _ = self.library.lesson_plan(user["user_id"], video_id)
+        except Exception as exc:  # noqa: BLE001
+            raise self._toast(exc) from exc
+        q = plan_quality(plan)
+        line = (f"{q['steps']} steps · {q['objectives']} objectives · ~{plan.minutes} min · "
+                f"in order: {'yes' if q['in_order'] else 'no'} · {plan.dropped} invalid steps dropped")
+        path = self._export(f"lesson_plan_{video_id}.md", plan.to_markdown())
+        return plan.to_markdown(), line, gr.update(value=path, visible=True)
+
+    def make_cards(self, video_id: str, token: str) -> tuple:
+        from learning import deck_quality
+        user = self._user(token)
+        if not video_id:
+            raise gr.Error("Choose a video first.")
+        try:
+            deck, _ = self.library.flashcards(user["user_id"], video_id)
+        except Exception as exc:  # noqa: BLE001
+            raise self._toast(exc) from exc
+        q = deck_quality(deck)
+        line = (f"{q['cards']} cards · {deck.dropped} invalid and {deck.duplicates} duplicates dropped · "
+                f"covers {q['coverage@10']:.0%} of the video")
+        tsv = self._export(f"anki_{video_id}.tsv", deck.to_anki_tsv())
+        md = self._export(f"flashcards_{video_id}.md", deck.to_markdown())
+        return (deck.to_markdown(), line, gr.update(value=tsv, visible=True),
+                gr.update(value=md, visible=True))
+
     # ================================================================== insights / history
     def _history_dropdowns(self, user_id: str) -> tuple:
         convs = [(f"{c['title'][:50]} · {c['updated_at'][:16]}", c["id"])
@@ -328,9 +409,10 @@ class DashboardApp:
         if not user:                       # e.g. right after logout: stay quiet, nothing to load
             return tuple(gr.skip() for _ in HISTORY_COMPONENTS)
         s = self.db.user_stats(user["user_id"])
-        stats = ("| Videos | Conversations | Research | Quizzes | Study guides |\n|:--:|:--:|:--:|:--:|:--:|\n"
+        stats = ("| Videos | Conversations | Research | Quizzes | Study guides | Notes, plans & cards |\n"
+                 "|:--:|:--:|:--:|:--:|:--:|:--:|\n"
                  f"| **{s['videos']}** | **{s['conversations']}** | **{s['research']}** "
-                 f"| **{s['quizzes']}** | **{s['study_guides']}** |")
+                 f"| **{s['quizzes']}** | **{s['study_guides']}** | **{s['artifacts']}** |")
         dd = self._history_dropdowns(user["user_id"])
         return stats, dd[0], dd[1], dd[3], dd[4]
 
@@ -414,8 +496,11 @@ class DashboardApp:
                     # ---- Chat
                     with gr.Group(visible=False) as page_chat:
                         gr.Markdown("## Chat\nAsk across your library. Leave the scope empty to use all your videos.")
-                        c["chat_scope"] = gr.Dropdown(label="Scope", multiselect=True, choices=[],
-                                                      info="Optional: limit the question to specific videos")
+                        with gr.Row():
+                            c["chat_scope"] = gr.Dropdown(label="Scope", multiselect=True, choices=[], scale=4,
+                                                          info="Optional: limit the question to specific videos")
+                            c["escalate"] = gr.Checkbox(label="Search wider if needed", value=True, scale=1,
+                                                        info="Other videos, then related videos, then the web")
                         with gr.Row():
                             with gr.Column(scale=3):
                                 c["chatbot"] = gr.Chatbot(label="Conversation", height=400, layout="bubble",
@@ -481,6 +566,26 @@ class DashboardApp:
                                 c["moment_scope"] = gr.Dropdown(label="Scope", multiselect=True, choices=[])
                                 moment_btn = gr.Button("Find moments", variant="primary")
                                 c["moment_out"] = gr.Markdown("")
+                            with gr.Tab("Notes"):
+                                c["notes_video"] = gr.Dropdown(label="Video", choices=[])
+                                notes_btn = gr.Button("Generate notes", variant="primary")
+                                c["notes_q"] = gr.Markdown("")
+                                c["notes_file"] = gr.DownloadButton("Download .md", visible=False)
+                                c["notes_out"] = gr.Markdown("")
+                            with gr.Tab("Lesson plan"):
+                                c["plan_video"] = gr.Dropdown(label="Video", choices=[])
+                                plan_btn = gr.Button("Build lesson plan", variant="primary")
+                                c["plan_q"] = gr.Markdown("")
+                                c["plan_file"] = gr.DownloadButton("Download .md", visible=False)
+                                c["plan_out"] = gr.Markdown("")
+                            with gr.Tab("Flashcards"):
+                                c["cards_video"] = gr.Dropdown(label="Video", choices=[])
+                                cards_btn = gr.Button("Make flashcards", variant="primary")
+                                c["cards_q"] = gr.Markdown("")
+                                with gr.Row():
+                                    c["cards_file"] = gr.DownloadButton("Download for Anki (.tsv)", visible=False)
+                                    c["cards_md_file"] = gr.DownloadButton("Download .md", visible=False)
+                                c["cards_out"] = gr.Markdown("")
 
                     # ---- Insights
                     with gr.Group(visible=False) as page_insights:
@@ -537,7 +642,8 @@ class DashboardApp:
             guarded(refresh_btn, self.refresh_library, [t], pick("add_status") + lib, "Checking…")
 
             # ---- chat
-            chat_in = [c["chat_input"], c["chatbot"], c["chat_scope"], t, c["active_conv"], c["iids"]]
+            chat_in = [c["chat_input"], c["chatbot"], c["chat_scope"], t, c["active_conv"], c["iids"],
+                       c["escalate"]]
             chat_out = pick("chatbot", "chat_input", "chat_status", "sources_html", "active_conv", "iids")
             guarded(send_btn, self.send_chat, chat_in, chat_out, "Thinking…")
             c["chat_input"].submit(self.send_chat, chat_in, chat_out)
@@ -560,6 +666,12 @@ class DashboardApp:
             guarded(cmp_btn, self.compare, [cmp_topic, c["cmp_a"], c["cmp_b"], t], [c["cmp_out"]], "Comparing…")
             guarded(moment_btn, self.find_moments, [moment_q, c["moment_scope"], t], [c["moment_out"]],
                     "Searching…")
+            guarded(notes_btn, self.make_notes, [c["notes_video"], t],
+                    pick("notes_out", "notes_q", "notes_file"), "Writing notes…")
+            guarded(plan_btn, self.make_plan, [c["plan_video"], t],
+                    pick("plan_out", "plan_q", "plan_file"), "Planning…")
+            guarded(cards_btn, self.make_cards, [c["cards_video"], t],
+                    pick("cards_out", "cards_q", "cards_file", "cards_md_file"), "Making cards…")
 
             # ---- insights
             open_conv_btn.click(self.open_conversation, [c["conv_dd"], t],
