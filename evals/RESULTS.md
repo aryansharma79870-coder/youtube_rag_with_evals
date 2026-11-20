@@ -198,3 +198,30 @@ x05 covered 2 of 3 spans; m04/m05/x01 covered 1 of 2 spans. Single-video questio
 complete. Answer-level escalation metrics have **not** been run on real model answers yet.
 
 `python -m pytest -q tests` -> **220 passed** (2026-11-20).
+
+## 8. Escalating answers (Gemini answers, live web search) - draft dataset
+
+Same 24 draft questions; tier = where the answer was taken from (selected video, library, both,
+web, none). Scoring is programmatic; answers come from `gemini-3.1-flash-lite` (free tier).
+
+| run | change | tier accuracy | false answers | unneeded escalation | missed escalation | citation validity | cross-video citation acc. |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `20261120_222335_mv_answers_v1` | first run | 0.792 | 0.000 | 0.000 | 0.000 | 1.000 | 0.836 |
+| **`20261120_225224_mv_answers_v4_full`** | web search via `ddgs` + 1 retry | **0.875** | 0.000 | 0.000 | 0.000 | 1.000 | 0.836 |
+
+What changed between them: the legacy `duckduckgo_search` package returned irrelevant pages
+("Year - Wikipedia" for a CASP14 question), so the model correctly refused and every web question
+failed. With `ddgs` the web questions answer with citations (2020 / "Attention Is All You Need" /
+2023 when the search succeeds).
+
+Remaining misses in the full run:
+- **x01** (library expected): the video names "Orion" once, away from the passage describing
+  "these glasses", so the answer step cannot link the name; a rewording test lowered retrieval, so
+  the question was kept (known name-linking limitation).
+- **x04** (both expected): comparison wording does not match either speaker's phrasing; per-video
+  "balanced" retrieval was tried and did not help (evidence_recall@6 0.843 -> 0.815), so it is off.
+- **w01** (web expected): the free web search timed out in this run (it answered correctly in a
+  targeted re-run) - the web tier depends on an unofficial, rate-limited search.
+
+Caveats: 24 unreviewed draft questions, one generator model, no judged correctness yet
+(`--judge`). Treat as a development signal.

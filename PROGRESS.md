@@ -22,8 +22,7 @@ Free retrieval eval re-run matches the published `advanced_final` numbers exactl
 ## Waiting on you
 1. Review `evals/datasets/multivideo_candidates.jsonl` (set `"reviewed": true` per checked row;
    confirm the 3 web answers: 2020, "Attention Is All You Need", 2023).
-2. Approve the answer-level escalation eval (`--mode answers`): ~24 questions, a few Gemini calls
-   each plus live web search; free-tier quota, no cost with billing off.
+2. (Done) Answer-level escalation eval: tier accuracy 0.875 on the draft set (RESULTS section 8).
 3. Optional: create a free `YOUTUBE_API_KEY` to enable the related-videos tier.
 
 ## Next candidates

@@ -463,7 +463,10 @@ Read it honestly: single-video questions are near perfect; the misses are compar
 (x04 found both videos but not the right passages, x05 partially). That is the next retrieval
 experiment (per-video candidates for comparison questions). Answer-level routing metrics
 (tier accuracy, unneeded/missed escalation, false-answer rate, cross-video citation accuracy) are
-implemented and unit-tested but **have not been run on real Gemini answers yet**.
+implemented, unit-tested and now measured on real Gemini answers (draft questions, see
+`evals/RESULTS.md` section 8): **tier accuracy 0.875 (21/24)**, false-answer rate 0.000, no
+unneeded or missed escalations, citation validity 1.000. Misses: one name-linking question, one
+comparison question, and one web-search timeout.
 
 ---
 
