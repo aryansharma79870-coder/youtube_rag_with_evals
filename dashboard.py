@@ -738,6 +738,11 @@ footer { display: none !important; }
 ul.options, .options { background: var(--panel) !important; border: 1px solid var(--line) !important;
   border-radius: 10px; z-index: 1000 !important; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
 ul.options li:hover, ul.options li.active { background: #1f2040 !important; }
+/* The open menu is position:fixed inside its block; later blocks (e.g. the button below) paint on
+   top unless the block holding an open dropdown is lifted into a higher stacking layer. */
+.block:has(div.options), .form:has(div.options) { z-index: 1000 !important; position: relative;
+  overflow: visible !important; }
+ul.option-list li.item:hover, ul.option-list li.item.active { background: #1f2040 !important; }
 @media (max-width: 800px) { .shell { flex-wrap: wrap; } .sidenav { height:auto; position:static; width:100%; }
   .content { padding: 14px; } }
 """

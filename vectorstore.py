@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import threading
 
 
 def _embedding_key(embedding) -> str:
@@ -26,8 +27,23 @@ def collection_name_for(video_id: str, strategy: str, chunk_size: int, chunk_ove
     return f"yt_{video_id}_{strategy}_{chunk_size}_{chunk_overlap}{parent}_{key}"
 
 
+_CHROMA_LOCK = threading.RLock()
+
+
 def create_vectorstore(chunks, collection_name="youtube_rag", persist_directory="./chroma_db",
                        embedding=None, rebuild=False):
+    """Open (and if needed rebuild) one collection. Serialised process-wide.
+
+    Chroma's client set-up is not safe when several threads create clients for the same persist
+    directory at once (seen as "Could not connect to tenant default_tenant", a KeyError on the
+    path, or "'RustBindingsAPI' object has no attribute 'bindings'"). Index building happens once
+    per video, so a global lock here costs nothing noticeable; queries afterwards stay concurrent.
+    """
+    with _CHROMA_LOCK:
+        return _create_vectorstore(chunks, collection_name, persist_directory, embedding, rebuild)
+
+
+def _create_vectorstore(chunks, collection_name, persist_directory, embedding, rebuild):
     from langchain_chroma import Chroma
 
     if embedding is None:
