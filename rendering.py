@@ -61,7 +61,7 @@ def render_sources_md(sources: Sequence, only: Iterable[int] | None = None, max_
     return "\n".join(lines)
 
 
-TIER_BADGES = {"video": "From your selected video(s)", "library": "From another video in your library",
+TIER_BADGES = {"video": "From your selected video(s)", "video_all": "From your video library", "library": "From another video in your library",
                "both": "From your selected video and another in your library",
                "related": "From a related YouTube video (not in your library)",
                "web": "From the web - your videos did not cover this", "none": "Not found"}

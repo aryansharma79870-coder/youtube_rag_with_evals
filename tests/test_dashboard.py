@@ -384,5 +384,7 @@ def test_chat_escalation_switch_labels_the_answer_tier(app):
     app.add_video(URL_A, token)
     app.library.corpus._llm = FnLLM(lambda p: "AlphaTensor speeds up matrix multiplication [1].")
     history, _, status, panel, conv, _ = app.send_chat("what is alphatensor?", [], None, token, None, {}, True)
-    assert "From your selected video" in history[-1]["content"]
+    assert "From your video library" in history[-1]["content"]      # no scope chosen
+    scoped = app.send_chat("what is alphatensor?", [], [VID_A], token, None, {}, True)[0]
+    assert "From your selected video" in scoped[-1]["content"]
     assert "Answered from **video**" in status and conv

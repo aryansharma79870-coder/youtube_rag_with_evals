@@ -248,7 +248,9 @@ class DashboardApp:
 
     def _send_escalating(self, user, question, history, scope, conv_id, iids, prior, verify=False) -> tuple:
         conv_id, ans = self.library.ask_escalating(user["user_id"], question, conv_id, scope or None, prior)
-        content = render_chat_answer(ans.answer, ans.sources, ans.citations, tier=ans.tier)
+        # with no scope chosen, tier 1 already searched the whole library: say so honestly
+        label = "video_all" if (ans.tier == "video" and not scope) else ans.tier
+        content = render_chat_answer(ans.answer, ans.sources, ans.citations, tier=label)
         if verify and ans.tier != "none":
             note = self._verify_badge(ans.answer, ans.sources)
             content += f"\n\n{note}" if note else ""

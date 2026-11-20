@@ -19,7 +19,7 @@ Free retrieval eval re-run matches the published `advanced_final` numbers exactl
 - HF prep: `deploy/requirements-space.txt` (CPU torch), `deploy/space_README.md`, model warm-up.
 - Docs: README section 4, DEPLOY, NEXT_LEVEL status, RESULTS section 7.
 
-- **Claim-level faithfulness badge** (`verification.py`): dashboard chat + optional in the public app;
+- **Claim-level faithfulness badge** (`verification.py`): dashboard chat (browser-verified: "2/2 claims supported") + optional in the public app;
   verifier evaluated (RESULTS section 9): accuracy 0.938, false alarms 0.000.
 
 ## Waiting on you
