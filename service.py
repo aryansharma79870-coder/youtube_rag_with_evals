@@ -237,6 +237,8 @@ class SessionCache:
         url = canonical_url(video_id)
         try:
             docs = self._loader(url)
+        except UserFacingError as exc:             # e.g. TranscriptError: specific and safe
+            raise VideoUnavailable(str(exc)) from exc
         except Exception as exc:  # noqa: BLE001 - network/caption failures are expected
             raise VideoUnavailable(
                 "Could not load this video's transcript. It may have captions disabled, be "

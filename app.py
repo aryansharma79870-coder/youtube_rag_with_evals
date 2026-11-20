@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import sys
 import uuid
+from collections import OrderedDict
 
 import gradio as gr
 
@@ -23,6 +24,8 @@ from service import (
     render_answer,
     session_status,
 )
+
+MAX_FEEDBACK_IDS = 5_000
 
 WELCOME = (
     "Paste a public YouTube link above, then ask anything about the video.\n\n"
@@ -60,6 +63,8 @@ def build_demo(cache: SessionCache | None = None) -> gr.Blocks:
         cache = SessionCache()
     config: AppConfig = cache.cfg
     startup_status = MISSING_KEY if missing_api_key() else WELCOME
+    # (client_id, chat message index) -> monitor interaction id, for thumbs feedback (M8).
+    feedback_ids: "OrderedDict[tuple[str, int], str]" = OrderedDict()
 
     def load_video(url: str, client_id: str):
         client_id = client_id or uuid.uuid4().hex
@@ -96,14 +101,26 @@ def build_demo(cache: SessionCache | None = None) -> gr.Blocks:
                 "content": render_answer(result, session.video_id,
                                          show_metrics=config.show_metrics),
             })
+            if getattr(result, "interaction_id", None):          # only set when RAG_LOG=1
+                feedback_ids[(client_id, len(history) - 1)] = result.interaction_id
+                while len(feedback_ids) > MAX_FEEDBACK_IDS:
+                    feedback_ids.popitem(last=False)
             return history, "", session_status(session, config, client_id)
         except Exception as exc:  # noqa: BLE001
-            print(f"[app] ask failed: {type(exc).__name__}: {exc}")
+            print(f"[app] ask failed: {type(exc).__name__}: {exc}", file=sys.stderr)
             history.append({
                 "role": "assistant",
                 "content": f"**Could not answer that.**\n\n{friendly_error(exc)}",
             })
             return history, question, _status_or_welcome(cache, video_id, client_id)
+
+    def record_feedback(client_id: str, evt: gr.LikeData):
+        index = evt.index[0] if isinstance(evt.index, (list, tuple)) else evt.index
+        iid = feedback_ids.get((client_id, index))
+        if iid:
+            from monitor import log_feedback
+            log_feedback(iid, 1 if evt.liked else -1)
+            gr.Info("Thanks - feedback recorded.")
 
     def new_video(video_id: str, client_id: str):
         # Do not drop the shared index: another visitor may be chatting with the same video.
@@ -132,7 +149,7 @@ def build_demo(cache: SessionCache | None = None) -> gr.Blocks:
             label="Conversation",
             height=520,
             buttons=["copy"],
-            feedback_options=None,
+            feedback_options=["Like", "Dislike"],
             sanitize_html=True,
         )
 
@@ -164,24 +181,29 @@ def build_demo(cache: SessionCache | None = None) -> gr.Blocks:
         state = gr.State("")
         client = gr.BrowserState("", storage_key="yt_rag_client_id")   # M2: survives a page refresh
 
-        load.click(
+        # Busy states (M5): disable the button while the slow step runs. load_video/ask_video never
+        # raise (they return friendly messages), so the re-enable step in the chain always runs.
+        load.click(lambda: gr.update(value="Indexing…", interactive=False), None, [load], queue=False
+                   ).then(
             fn=load_video,
             inputs=[url, client],
             outputs=[url, status, chatbot, question, send, new, state, client],
             api_name="load_video",
-        )
+        ).then(lambda: gr.update(value="Load video", interactive=True), None, [load], queue=False)
         question.submit(
             fn=ask_video,
             inputs=[question, chatbot, state, client],
             outputs=[chatbot, question, status],
             api_name="ask",
         )
-        send.click(
+        send.click(lambda: gr.update(value="Thinking…", interactive=False), None, [send], queue=False
+                   ).then(
             fn=ask_video,
             inputs=[question, chatbot, state, client],
             outputs=[chatbot, question, status],
             api_name=False,
-        )
+        ).then(lambda vid: gr.update(value="Send", interactive=bool(vid)), [state], [send], queue=False)
+        chatbot.like(record_feedback, [client], None)
         new.click(
             fn=new_video,
             inputs=[state, client],

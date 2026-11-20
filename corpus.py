@@ -163,6 +163,9 @@ class VideoCorpus:
                     return self._meta[video_id]
             try:
                 rag = self._build_rag(video_id)
+            except UserFacingError as exc:          # specific, safe reason (e.g. captions disabled)
+                print(f"[corpus] load {video_id} failed: {exc}", file=sys.stderr)
+                raise VideoLoadError(str(exc)) from exc
             except Exception as exc:  # noqa: BLE001
                 print(f"[corpus] load {video_id} failed: {type(exc).__name__}: {exc}", file=sys.stderr)
                 raise VideoLoadError(

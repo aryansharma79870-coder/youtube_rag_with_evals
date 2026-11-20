@@ -11,11 +11,14 @@ but the loader first tries to upgrade it to a timestamped JSON cache.
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 from typing import Iterable
 
 from langchain_core.documents import Document
+
+from errors import UserFacingError
 
 TRANSCRIPT_DIR = Path(__file__).resolve().parent / "data" / "transcripts"
 _ID_RE = re.compile(r"(?:v=|youtu\.be/|embed/|shorts/)([A-Za-z0-9_-]{11})")
@@ -86,11 +89,66 @@ def _pseudo_segments(text: str) -> list[dict]:
     return out or [{"text": text}]
 
 
-def _fetch_snippets(video_id: str) -> list[dict]:
-    """Fetch a timestamped transcript from YouTube (network)."""
-    from youtube_transcript_api import YouTubeTranscriptApi
+class TranscriptError(UserFacingError):
+    """A transcript could not be obtained. ``category`` lets callers react; the message is safe to show."""
 
-    fetched = YouTubeTranscriptApi().fetch(video_id)
+    def __init__(self, message: str, category: str):
+        super().__init__(message)
+        self.category = category        # disabled | not_found | blocked | unavailable | network
+
+
+def preferred_languages() -> list[str]:
+    raw = os.getenv("RAG_TRANSCRIPT_LANGS", "en,en-US,en-GB")
+    return [code.strip() for code in raw.split(",") if code.strip()] or ["en"]
+
+
+def _api():
+    from youtube_transcript_api import YouTubeTranscriptApi
+    proxy = os.getenv("RAG_TRANSCRIPT_PROXY", "").strip()      # optional http(s)://user:pass@host:port
+    if proxy:
+        from youtube_transcript_api.proxies import GenericProxyConfig
+        return YouTubeTranscriptApi(proxy_config=GenericProxyConfig(http_url=proxy, https_url=proxy))
+    return YouTubeTranscriptApi()
+
+
+def _fetch_snippets(video_id: str) -> list[dict]:
+    """Fetch a timestamped transcript from YouTube (network).
+
+    Order: preferred languages (RAG_TRANSCRIPT_LANGS, English first) -> any manually created track
+    -> any auto-generated track; a non-English track is translated to English when YouTube allows
+    it, otherwise used as is. Failures raise ``TranscriptError`` with a category and a safe message.
+    """
+    import youtube_transcript_api as yta
+
+    api = _api()
+    try:
+        try:
+            fetched = api.fetch(video_id, languages=preferred_languages())
+        except yta.NoTranscriptFound:
+            tracks = list(api.list(video_id))
+            if not tracks:
+                raise TranscriptError("This video has no captions to read.", "not_found")
+            track = next((t for t in tracks if not getattr(t, "is_generated", True)), tracks[0])
+            if getattr(track, "is_translatable", False) and not str(
+                    getattr(track, "language_code", "")).startswith("en"):
+                try:
+                    track = track.translate("en")
+                except Exception:  # noqa: BLE001 - original language is still useful
+                    pass
+            fetched = track.fetch()
+    except TranscriptError:
+        raise
+    except yta.TranscriptsDisabled as exc:
+        raise TranscriptError("Captions are turned off for this video.", "disabled") from exc
+    except (yta.RequestBlocked, yta.IpBlocked) as exc:
+        raise TranscriptError("YouTube is blocking transcript requests from this server. Try again "
+                              "later, run locally, or set RAG_TRANSCRIPT_PROXY.", "blocked") from exc
+    except (yta.VideoUnavailable, yta.VideoUnplayable, yta.AgeRestricted, yta.InvalidVideoId) as exc:
+        raise TranscriptError("This video is unavailable, private or age-restricted.", "unavailable") from exc
+    except yta.NoTranscriptFound as exc:
+        raise TranscriptError("This video has no captions to read.", "not_found") from exc
+    except yta.CouldNotRetrieveTranscript as exc:
+        raise TranscriptError("Could not read this video's captions right now.", "network") from exc
     return [
         {"text": s.text, "start_s": float(s.start), "duration_s": float(s.duration)}
         for s in fetched
@@ -156,9 +214,10 @@ def get_transcript(url: str, use_cache: bool = True, refresh: bool = False) -> l
             doc = _build_document(video_id, url, _pseudo_segments(text), has_timestamps=False)
             _write_json_cache(json_path, doc)
             return [doc]
-        raise RuntimeError(
-            f"Could not fetch a transcript for {video_id} and no cache exists at {json_path}. "
-            f"Connect to the internet once (or place a .txt/.json transcript in {TRANSCRIPT_DIR})."
+        if isinstance(exc, TranscriptError):
+            raise
+        raise TranscriptError(
+            "Could not fetch this video's transcript (network problem or no captions).", "network"
         ) from exc
 
 
