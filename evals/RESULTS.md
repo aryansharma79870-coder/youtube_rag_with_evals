@@ -225,3 +225,20 @@ Remaining misses in the full run:
 
 Caveats: 24 unreviewed draft questions, one generator model, no judged correctness yet
 (`--judge`). Treat as a development signal.
+
+## 9. Claim-level faithfulness badge - is the verifier itself trustworthy?
+
+The badge checks every sentence of an answer against the excerpts it cites (reference-free, so it
+works on any video). Evaluated on `evals/datasets/claim_verification_set.jsonl`: 16 hand-written
+claims on verbatim transcript excerpts (8 supported, 2 partial, 6 unsupported: changed numbers,
+invented facts, contradictions). Labels were written by the assistant and should be reviewed.
+
+| verifier | run | accuracy | unsupported recall | false alarms | lenient accuracy |
+|---|---|---:|---:|---:|---:|
+| word-overlap fallback (free) | `20261120_225801_verifier_lexical_baseline` | 0.625 | 1.000 | 0.125 | 0.688 |
+| **model (gemini-3.1-flash-lite)** | `20261120_230434_verifier_llm_v1` | **0.938** | 0.833 | **0.000** | 0.938 |
+
+The single model miss (cv14, "cut total electricity use in half" vs "30% of cooling energy") was
+rated *partial* rather than *unsupported*; the badge still shows a warning for partial claims.
+The fallback over-flags correct paraphrases, so the UI labels it as a quick word-overlap check.
+16 claims is small - directional evidence, not a guarantee.

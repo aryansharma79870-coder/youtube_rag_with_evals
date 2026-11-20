@@ -26,6 +26,23 @@ from service import (
 )
 
 MAX_FEEDBACK_IDS = 5_000
+# Claim-level faithfulness badge: one extra Gemini call per answer, so OFF by default on the
+# public demo (free-tier quota). Set RAG_VERIFY_CLAIMS=1 to turn it on.
+VERIFY_CLAIMS = os.getenv("RAG_VERIFY_CLAIMS", "0") == "1"
+
+
+def claim_badge(result, session) -> str:
+    import time
+    from verification import badge, verify_answer
+    try:
+        llm = getattr(session.rag, "llm", None)
+        v = verify_answer(result.answer, list(getattr(result, "docs", []) or []), llm=llm,
+                          deadline=time.monotonic() + 30)
+        note = badge(v)
+        return f"\n\n{note}" if note else ""
+    except Exception as exc:  # noqa: BLE001 - never break the answer over the badge
+        print(f"[app] verification failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return ""
 
 WELCOME = (
     "Paste a public YouTube link above, then ask anything about the video.\n\n"
@@ -96,11 +113,10 @@ def build_demo(cache: SessionCache | None = None) -> gr.Blocks:
                 history=conversation_history(history[:-1]),
                 client_id=client_id,
             )
-            history.append({
-                "role": "assistant",
-                "content": render_answer(result, session.video_id,
-                                         show_metrics=config.show_metrics),
-            })
+            content = render_answer(result, session.video_id, show_metrics=config.show_metrics)
+            if VERIFY_CLAIMS and not (getattr(result, "citations", None) or {}).get("abstained"):
+                content += claim_badge(result, session)
+            history.append({"role": "assistant", "content": content})
             if getattr(result, "interaction_id", None):          # only set when RAG_LOG=1
                 feedback_ids[(client_id, len(history) - 1)] = result.interaction_id
                 while len(feedback_ids) > MAX_FEEDBACK_IDS:

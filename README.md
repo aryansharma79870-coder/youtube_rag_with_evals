@@ -421,6 +421,7 @@ the same parent/adaptive selection), so scores are comparable across videos.
 | **Research** | Bounded agent: searches your library first, then plans tool calls (library, web, ArXiv); step trace and cost; saved to history |
 | **Studio** | Study guide (whole video), quiz (validated MCQs, saved), compare two videos (cited `[A mm:ss]`/`[B mm:ss]`), moment search, **notes** (timestamped, .md download), **lesson plan** (objectives, ordered steps, self-checks, .md), **flashcards** (Anki-importable .tsv + .md) |
 | **Insights** | Per-user stats; reopen conversations, research, quizzes and guides |
+| **Claim check** (chat) | "Check claims" verifies every sentence against the excerpt it cites and shows a badge ("✅ 3/3 claims supported" or "⚠️ … not supported", naming the claim). Works on any video, no reference answer needed. The verifier was itself evaluated: accuracy 0.938, 0 false alarms on 16 labelled claims (`python -m evals.run_verifier`). Public demo: opt-in via `RAG_VERIFY_CLAIMS=1` (one extra model call per answer) |
 
 Security: every query is scoped to the authenticated user's library in `library.py` and in
 owner-checked SQL; an empty library searches nothing; sessions expire; failed logins are

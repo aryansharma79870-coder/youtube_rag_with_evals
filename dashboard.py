@@ -197,8 +197,23 @@ class DashboardApp:
             return ""
         return f"{ans.latency_s:.1f}s · {ans.input_tokens} in / {ans.output_tokens} out tokens · ${ans.cost_usd:.6f}"
 
+    def _verify_badge(self, answer: str, sources) -> str:
+        """Claim-level faithfulness badge (one extra model call per answer)."""
+        import time
+        from verification import badge, verify_answer
+        llm = self.library._llm
+        if llm is None:
+            from llm import get_llm
+            llm = get_llm(max_output_tokens=400, timeout=30)
+        try:
+            return badge(verify_answer(answer, sources, llm=llm, deadline=time.monotonic() + 30))
+        except Exception as exc:  # noqa: BLE001 - the badge must never break the answer
+            print(f"[dashboard] verification failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return ""
+
     def send_chat(self, question: str, history: list | None, scope: list | None,
-                  token: str, conv_id: str | None, iids: dict | None, escalate: bool = False) -> tuple:
+                  token: str, conv_id: str | None, iids: dict | None, escalate: bool = False,
+                  verify: bool = False) -> tuple:
         user = self._user(token)
         question = (question or "").strip()
         history = list(history or [])
@@ -209,7 +224,7 @@ class DashboardApp:
         history.append({"role": "user", "content": question})
         try:
             if escalate:
-                return self._send_escalating(user, question, history, scope, conv_id, iids, prior)
+                return self._send_escalating(user, question, history, scope, conv_id, iids, prior, verify)
             turn = self.library.ask(user["user_id"], question, conv_id, scope or None, prior)
         except Exception as exc:  # noqa: BLE001 - shown in the thread, input kept for a retry
             history.append({"role": "assistant", "content": f"**Could not answer that.**\n\n{friendly_error(exc)}"})
@@ -217,8 +232,11 @@ class DashboardApp:
                 print(f"[dashboard] chat failed: {type(exc).__name__}: {exc}", file=sys.stderr)
             return history, question, "", gr.skip(), conv_id, iids
         ans = turn.answer
-        history.append({"role": "assistant", "content": render_chat_answer(
-            ans.answer, ans.sources, ans.citations, self._metrics(ans))})
+        content = render_chat_answer(ans.answer, ans.sources, ans.citations, self._metrics(ans))
+        if verify and not ans.abstained:
+            note = self._verify_badge(ans.answer, ans.sources)
+            content += f"\n\n{note}" if note else ""
+        history.append({"role": "assistant", "content": content})
         if getattr(ans, "interaction_id", None):
             iids[str(len(history) - 1)] = ans.interaction_id
         cited = (ans.citations or {}).get("markers") or None
@@ -228,10 +246,13 @@ class DashboardApp:
                   if not ans.abstained else f"No supporting excerpt found · {ans.latency_s:.1f}s")
         return history, "", status, panel, turn.conversation_id, iids
 
-    def _send_escalating(self, user, question, history, scope, conv_id, iids, prior) -> tuple:
+    def _send_escalating(self, user, question, history, scope, conv_id, iids, prior, verify=False) -> tuple:
         conv_id, ans = self.library.ask_escalating(user["user_id"], question, conv_id, scope or None, prior)
-        history.append({"role": "assistant", "content": render_chat_answer(
-            ans.answer, ans.sources, ans.citations, tier=ans.tier)})
+        content = render_chat_answer(ans.answer, ans.sources, ans.citations, tier=ans.tier)
+        if verify and ans.tier != "none":
+            note = self._verify_badge(ans.answer, ans.sources)
+            content += f"\n\n{note}" if note else ""
+        history.append({"role": "assistant", "content": content})
         cited = (ans.citations or {}).get("markers") or None
         panel = sources_panel_html([] if ans.tier == "none" else ans.sources, cited)
         path = " > ".join(f"{a.tier}:{a.status}" for a in ans.attempts)
@@ -501,6 +522,8 @@ class DashboardApp:
                                                           info="Optional: limit the question to specific videos")
                             c["escalate"] = gr.Checkbox(label="Search wider if needed", value=True, scale=1,
                                                         info="Other videos, then related videos, then the web")
+                            c["verify"] = gr.Checkbox(label="Check claims", value=True, scale=1,
+                                                      info="Verify each sentence against its cited excerpt")
                         with gr.Row():
                             with gr.Column(scale=3):
                                 c["chatbot"] = gr.Chatbot(label="Conversation", height=400, layout="bubble",
@@ -643,7 +666,7 @@ class DashboardApp:
 
             # ---- chat
             chat_in = [c["chat_input"], c["chatbot"], c["chat_scope"], t, c["active_conv"], c["iids"],
-                       c["escalate"]]
+                       c["escalate"], c["verify"]]
             chat_out = pick("chatbot", "chat_input", "chat_status", "sources_html", "active_conv", "iids")
             guarded(send_btn, self.send_chat, chat_in, chat_out, "Thinking…")
             c["chat_input"].submit(self.send_chat, chat_in, chat_out)
