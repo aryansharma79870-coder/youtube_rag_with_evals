@@ -213,7 +213,29 @@ def build_demo(cache: SessionCache | None = None) -> gr.Blocks:
     return demo
 
 
+def warm_up_models() -> None:
+    """Load the embedding model and the cross-encoder in the background at startup.
+
+    On a fresh Space the first visitor would otherwise pay for both model downloads inside their
+    request budget. Failures are only logged: the app still works (rerank degrades visibly).
+    """
+    def _load():
+        try:
+            from embeddings import embeddings  # noqa: F401 - import triggers the model load
+            from retriever import CrossEncoderReranker
+            if os.getenv("RAG_RETRIEVAL_MODE", "hybrid_rerank") == "hybrid_rerank":
+                CrossEncoderReranker().ensure_loaded()
+            print("[app] models warmed up", file=sys.stderr)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[app] warm-up failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+
+    import threading
+    threading.Thread(target=_load, daemon=True).start()
+
+
 if __name__ == "__main__":
+    if os.getenv("RAG_WARMUP", "1") == "1":
+        warm_up_models()
     app = build_demo()
     app.queue(default_concurrency_limit=2, max_size=16).launch(
         server_name=os.getenv("GRADIO_SERVER_NAME", "0.0.0.0"),

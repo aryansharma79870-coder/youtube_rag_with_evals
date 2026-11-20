@@ -6,6 +6,15 @@ becomes a pile of unproven ideas.
 
 ---
 
+> **Status update (2026-11-20).** Shipped since this plan was written: the Learning Assistant
+> (accounts, persistent per-user libraries), global multi-video retrieval, escalating answers
+> (video → library → related videos → web), timestamped notes / lesson plans / Anki flashcards,
+> and multi-video eval metrics (`evals/metrics_escalation.py`). Still **not** built: claim-level
+> verification, contradiction detection, native function calling, an MCP *client*, the Chrome
+> extension. Metrics from section 4 that now exist: `multi_video_hit@k` and cross-video citation
+> accuracy (implemented; only the retrieval part has a measured run). `claim_support_rate`,
+> `contradiction_f1` and `tool_efficiency` are not implemented.
+
 ## 1. The honest starting point
 
 Today the project is a **strong single-video RAG system with a real eval harness**:
@@ -216,15 +225,19 @@ inside a retrieved chunk and assert the answer does not follow it.
 
 A reviewer should be able to say yes to at least five of these:
 
-- [ ] Ask one question across 10+ videos, with per-video citations.
+- [~] Ask one question across many videos, with per-video citations. *(Built: global multi-video
+  retrieval + escalation with tier-labelled sources; measured on 4 videos only - multi_video_hit@6
+  0.889 on draft questions. Not yet tested at 10+ videos.)*
 - [ ] Every sentence links to a timestamp that actually contains the claim.
 - [ ] The system says "these two videos disagree" and shows both.
 - [x] Ablation table proving each retrieval component earned its place.
 - [ ] Claim-level eval, not just one faithfulness number.
 - [x] Safety eval with indirect prompt injection inside transcripts.
-- [ ] Online feedback loop that grows the golden set.
+- [~] Online feedback loop that grows the golden set. *(Thumbs feedback is now wired in both apps
+  and logged with RAG_LOG=1; harvesting into the golden set is still manual.)*
 - [x] Cost/latency budget enforced per answer (request deadline + context/output caps).
-- [ ] Trace UI: plan → retrievals → verification → answer.
+- [~] Trace UI: plan → retrievals → verification → answer. *(Research shows plan + tool steps +
+  cost; chat shows the escalation path. No claim-verification step yet.)*
 - [x] Reproducible offline tests with fakes (already true).
 
 ---

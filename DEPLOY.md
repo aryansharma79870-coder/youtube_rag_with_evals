@@ -41,33 +41,27 @@ python app.py
 2. Choose **Gradio** as the SDK, **CPU basic** hardware, and public visibility.
 3. Clone the new Space repository (or use the web editor).
 4. Copy the project files into it, **excluding**:
-   - `.env`
+   - `.env`, `learning_assistant.db*` (local user data)
    - `venv/` or `.venv/`
    - `chroma_db/`, `chroma_eval/`, `logs/`, `evals/runs/`
    - `.pytest_cache/`, `__pycache__/`
-5. Keep `app.py`, `service.py`, all pipeline modules, `requirements.txt`, and the `data/` folder.
-   The `data/transcripts/` cache is optional; it makes repeat demos faster.
+5. In the Space, **use the two files from `deploy/`**:
+   - `deploy/requirements-space.txt` → copy it as the Space's `requirements.txt`. It installs only
+     what `app.py` needs and pulls **CPU-only PyTorch** (without it, pip on Linux downloads the
+     much larger CUDA build). Torch is unpinned there: check the resolved version in the first
+     build log and pin it.
+   - `deploy/space_README.md` → copy it as the Space's `README.md`. It carries the SDK metadata
+     (`sdk_version: 6.32.0`, `python_version: "3.12"`, `app_file: app.py`). The project was
+     developed on Python 3.13; 3.12 is chosen as a widely supported Spaces version - if the build
+     rejects it, change only that line.
+6. Keep the `data/transcripts/` folder: cached transcripts make demos work even when YouTube
+   blocks the Space's IP (see Troubleshooting).
 
-The Space needs a `README.md` with its SDK metadata. Use this header (copy the project README
-below it if you want the documentation visible on the Space page):
+On startup `app.py` warms the embedding model and the cross-encoder in a background thread
+(`RAG_WARMUP=1`), so the first visitor does not pay for both downloads inside their 60 s budget.
 
-```markdown
----
-title: Chat with a YouTube video
-emoji: 🎥
-colorFrom: indigo
-colorTo: blue
-sdk: gradio
-sdk_version: 6.32.0
-app_file: app.py
-pinned: false
----
-
-Paste a public YouTube link, ask questions, and click the cited moments.
-```
-
-`requirements.txt` already pins `gradio==6.32.0`, so the Space installs the same UI version used by
-the offline tests.
+**Not for the Space:** `dashboard.py` (accounts and libraries in SQLite on an ephemeral disk) and
+`mcp_server.py` are local tools. Deploy only the public demo unless you add persistent storage.
 
 ## 3. Add the secret
 
@@ -126,7 +120,8 @@ For a busy public link, use a paid key with a hard budget or make the demo clear
 
 | symptom | likely cause | fix |
 |---|---|---|
-| "Could not load this video's transcript" | captions disabled/private, or YouTube blocks the host IP | try a different public captioned video; a paste-transcript fallback is future work |
+| "YouTube is blocking transcript requests from this server" | datacenter IPs are often blocked | use a cached video from `data/transcripts/`, run locally, or set `RAG_TRANSCRIPT_PROXY` |
+| "Captions are turned off for this video" / "no captions to read" | the video has no usable captions | pick a captioned video; non-English tracks are used (translated to English when YouTube allows) |
 | "The demo has reached its Gemini quota" | free-tier 429/quota exhausted | wait, use another key, or raise the budget only if you accept the bill |
 | first answer is very slow | models downloading / Chroma built / CPU rerank | warm the Space once, or set `RAG_RETRIEVAL_MODE=hybrid` |
 | answers lose reranking | cross-encoder failed to load | inspect Space logs; hybrid retrieval still works and the metric footer says "reranker unavailable" |

@@ -181,3 +181,20 @@ reports coverage/timestamp validity at runtime.
   L3 pass is pending. That is a quota limit, not code.
 - Latency p50 across runs is **not** comparable: it moves with 429 retry luck. Compare retrieve p50
   instead (0.016 → 0.377 → 1.236 s).
+
+## 7. Multi-video retrieval (free, programmatic) - draft dataset
+
+Dataset `evals/datasets/multivideo_candidates.jsonl`: 24 questions over 4 videos (DeepMind and
+Meta interviews, an English-learning podcast, a communication-coaching podcast). Evidence quotes are
+machine-verified against transcripts; **reference answers are not yet human-reviewed**, so treat
+this as a development signal, not a published result.
+
+| run | questions with evidence | multi_video_hit@6 | evidence_recall@6 | source_diversity@6 |
+|---|---:|---:|---:|---:|
+| `20261120_215728_mv_retrieval_baseline` | 18 | 0.889 | 0.843 | 1.22 |
+
+Misses: the comparison questions. x04 retrieved both videos but none of the evidence passages;
+x05 covered 2 of 3 spans; m04/m05/x01 covered 1 of 2 spans. Single-video questions are otherwise
+complete. Answer-level escalation metrics have **not** been run on real model answers yet.
+
+`python -m pytest -q tests` -> **220 passed** (2026-11-20).

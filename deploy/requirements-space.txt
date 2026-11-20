@@ -1,0 +1,23 @@
+# Requirements for the PUBLIC DEMO (app.py) on a Hugging Face CPU Space.
+# Copy this file into the Space as `requirements.txt` (see DEPLOY.md).
+#
+# Why a separate file: the full project requirements also install the local-only Learning
+# Assistant pieces (MCP server, bcrypt auth, web search, pytest) that the demo never imports.
+#
+# CPU-only PyTorch: without the extra index, pip on Linux pulls the much larger CUDA build.
+# The torch version is left unpinned on purpose: verify the resolved version in the Space build
+# log the first time, then pin it here.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch
+
+gradio==6.32.0
+langchain-core==1.7.3
+langchain-chroma==1.1.0
+langchain-text-splitters==1.1.3
+langchain-huggingface==1.2.3
+langchain-google-genai==4.4.2
+sentence-transformers==6.2.0
+youtube-transcript-api==1.2.4
+python-dotenv==1.2.4
+pydantic==2.14.2
+numpy>=1.26

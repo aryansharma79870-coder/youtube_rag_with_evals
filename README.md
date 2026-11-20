@@ -280,7 +280,7 @@ python -m pip install -r requirements.txt
 # exact reproducibility: python -m pip install -r requirements.lock.txt
 copy .env.example .env             # then put your real GOOGLE_API_KEY in .env
 
-# 2) offline tests (no API key, no network)
+# 2) offline tests (no API key, no network) - 220 tests
 python -m pytest -q tests
 
 # 3) free retrieval eval — the table in section 1
@@ -372,78 +372,98 @@ Environment (`.env`; never commit it):
 | `RAG_REQUEST_TIMEOUT_S` | `60` | per-question wall-clock budget in the web app |
 | `RAG_SHOW_METRICS` | `0` | `1` = append latency/tokens/cost to answers |
 | `RAG_RETRIEVAL_MODE` | `hybrid_rerank` | set `hybrid` if the host cannot run the cross-encoder |
+| `RAG_MAX_CONCURRENT_PER_VIDEO` | `3` | questions about one video that may run at once |
+| `RAG_WARMUP` | `1` | load embedding + reranker models in the background at app start |
+| `RAG_TRANSCRIPT_LANGS` | `en,en-US,en-GB` | preferred caption languages; otherwise the best track (translated to English when possible) |
+| `RAG_TRANSCRIPT_PROXY` | — | optional `http(s)://…` proxy for transcript requests (cloud hosts are often blocked) |
+| `YOUTUBE_API_KEY` | — | optional; enables the "related YouTube videos" escalation tier (free quota, ~100 searches/day) |
+| `RAG_STUDIO_TIMEOUT_S` | `180` | budget for one study guide / quiz / notes / plan / flashcards request |
+| `DASHBOARD_PORT` | `7861` | Learning Assistant port |
+| `DASHBOARD_OPEN_BROWSER` | `1` | open the dashboard in a browser on start |
+| `RAG_EVAL_CHROMA_DIR` | `./chroma_eval` | index directory used by `evals.run_escalation` |
 
 The measured results ledger lives in **[evals/RESULTS.md](evals/RESULTS.md)**.
 
 ---
 
-## 2. Interactive AI Learning Assistant (Web Dashboard)
+## 4. Learning Assistant (local multi-video dashboard)
 
-A full agentic learning suite with multi-video corpus search, external research tools (DuckDuckGo + ArXiv), user authentication (bcrypt + SQLite), and persistent analytics.
+`python dashboard.py` → <http://127.0.0.1:7861> (local only by default; set `GRADIO_SERVER_NAME`
+to expose it). The public demo (`app.py`, port 7860) and the dashboard launch independently.
 
-### Quickstart
+### Architecture (one RAG core, two apps)
 
-1. **Activate virtual environment**:
-   ```bash
-   venv\Scripts\activate   # Windows
-   # or: source venv/bin/activate (Linux/Mac)
-   ```
-
-2. **Set up `.env`**:
-   Ensure `GOOGLE_API_KEY=your_gemini_api_key` is set in `.env`.
-
-3. **Launch the Dashboard**:
-   ```bash
-   python dashboard.py
-   ```
-   Opens automatically in your browser at **http://localhost:7861**.
-
-### Step-by-Step User Guide
-
-1. **Register / Login**:
-   - On first visit, switch to the **📝 Register** tab to create an account (email, username, password).
-   - Once registered, login with your credentials. Your session is securely maintained.
-2. **Add Videos to Your Library (📚 My Library)**:
-   - Paste any YouTube URL (e.g. `https://www.youtube.com/watch?v=...`) and click **➕ Add Video**.
-   - The transcript is fetched, chunked, and indexed into your personal library.
-3. **Ask & Chat (💬 Ask & Chat)**:
-   - Type any question about your videos. The system uses hybrid retrieval (BM25 + dense embedding) across your videos and cites exact timestamps `[N - mm:ss]`.
-   - Optionally scope your question to specific video IDs in the filter box.
-4. **Deep Research (🔬 Deep Research)**:
-   - Ask complex multi-source questions (e.g. *"Compare AlphaFold mechanisms and verify against recent papers"*).
-   - The autonomous `LearningAgent` decomposes the question into sub-tasks, calls external search tools (web & ArXiv) alongside video transcripts, and produces a cited synthesis.
-5. **Study Guides (📖 Study Guide)**:
-   - Enter any Video ID and generate a complete study guide (TL;DR, core concepts, formulas, exam questions). Cached automatically in SQLite.
-6. **Active Recall Quizzes (🧠 Quiz)**:
-   - Generate custom multiple-choice quizzes with answer keys and timestamped explanations. Click **💾 Save Quiz** to store it in your profile history.
-7. **Side-by-Side Video Comparison (⚖️ Compare)**:
-   - Compare two videos on a topic to see agreements, contradictions, and unique coverage.
-8. **Moment Search (🔍 Moment Search)**:
-   - Search for specific concepts across all your videos to find the exact timestamps where they are discussed.
-9. **Learning History & Stats (📊 History)**:
-   - View your total study metrics, past conversations, research runs, and saved quizzes.
-
----
-
-## 3. MCP Server (Model Context Protocol)
-
-Expose all 10 AI learning tools to external desktop agents (Claude Desktop, Cursor, Antigravity):
-
-```bash
-python mcp_server.py
+```
+UI            app.py (public, one video)          dashboard.py (local, accounts + library)
+                    |                                      |
+Application   service.py (session cache, caps)     library.py (per-user scope, history)
+                    |                              corpus.py  (index lifecycle, multi-video ask)
+                    |                              escalation.py (video -> library -> related -> web)
+                    |                              learning.py (notes, lesson plans, flashcards)
+Shared core   rag_pipeline.py  retriever.py  multivideo.py  splitting.py  vectorstore.py
+              prompts.py  citations.py  budget.py  monitor.py  config.py
+Agent         agent.py (bounded plan/act/observe)  agent_tools.py (tools raise, never fake content)
+Persistence   database.py (SQLite, owner-checked)  auth.py  data/transcripts/  chroma_db/
+Evals         evals/ (Levels 1-4 + multi-video/escalation)
 ```
 
-Add to your MCP configuration (e.g., `claude_desktop_config.json`):
-```json
-{
-  "mcpServers": {
-    "youtube-learning-assistant": {
-      "command": "python",
-      "args": ["c:/Users/ASUS/OneDrive/Desktop/youtube_rag_with_evals/youtube_rag/mcp_server.py"]
-    }
-  }
-}
+The dashboard reuses the evaluated single-video pipeline: with one video in scope, retrieval is
+literally `YouTubeRAG.retrieve`. With several, `multivideo.GlobalRetriever` builds one global pool
+(dense distances + a global BM25 index → RRF → one cross-encoder pass → MMR with real embeddings →
+the same parent/adaptive selection), so scores are comparable across videos.
+
+### Features (all verified in a browser on a throw-away database, plus offline tests)
+
+| Page | What it does |
+|---|---|
+| **Library** | Add/remove videos; real title, channel, thumbnail and duration (YouTube oEmbed, no key); index status; survives restarts (rehydrated from SQLite + transcript cache + Chroma) |
+| **Chat** | Multi-turn chat across your videos (follow-ups are rewritten with history); clickable `[n]` citations; sources panel. **"Search wider if needed"** escalates: selected video(s) → rest of your library → related YouTube videos (needs `YOUTUBE_API_KEY`) → web → honest "not found". Each answer is labelled with where it came from |
+| **Research** | Bounded agent: searches your library first, then plans tool calls (library, web, ArXiv); step trace and cost; saved to history |
+| **Studio** | Study guide (whole video), quiz (validated MCQs, saved), compare two videos (cited `[A mm:ss]`/`[B mm:ss]`), moment search, **notes** (timestamped, .md download), **lesson plan** (objectives, ordered steps, self-checks, .md), **flashcards** (Anki-importable .tsv + .md) |
+| **Insights** | Per-user stats; reopen conversations, research, quizzes and guides |
+
+Security: every query is scoped to the authenticated user's library in `library.py` and in
+owner-checked SQL; an empty library searches nothing; sessions expire; failed logins are
+throttled; bcrypt's 72-byte limit is enforced. Learning-tool outputs are validated: a timestamp
+outside its transcript section, a malformed card or a duplicate is dropped and counted, never shown.
+
+### MCP server
+
+`python mcp_server.py` exposes 10 tools (add/list videos, ask, research, study guide, quiz,
+compare, moment search, transcript window, web search) over stdio, written for the installed
+`mcp` SDK (`MCPServer`). It uses its own local account in the same library, so videos persist
+between sessions and never mix with dashboard users. Point your client at
+`python <path-to>/mcp_server.py` (see `mcp_config.json`; never put a real key in that file).
+
+### Multi-video / escalation evals
+
+Dataset: `evals/datasets/multivideo_candidates.jsonl`, 24 questions over 4 cached videos
+(12 answerable from the selected video, 3 from another saved video, 3 needing two videos,
+3 web-only, 3 unanswerable). Every evidence quote is machine-checked against its transcript, and
+the "library" questions are checked to be absent from the selected video. **The rows are drafts
+(`"reviewed": false`)**: reference answers have not been human-reviewed yet, and the 3 web
+answers are flagged `needs_human_verify`.
+
+```powershell
+python -m evals.run_escalation --label mv_retrieval --mode retrieval          # free
+python -m evals.run_escalation --label mv_answers --mode answers --sleep 5    # Gemini + web
+python -m evals.run_escalation --label mv_answers_j --mode answers --judge    # + judged correctness
 ```
+
+First measured run (`20261120_215728_mv_retrieval_baseline`, free, unreviewed rows, 18 questions
+with evidence, k=6):
+
+| metric | value |
+|---|---:|
+| multi_video_hit@6 | 0.889 |
+| evidence_recall@6 | 0.843 |
+| source_diversity@6 | 1.22 videos |
+
+Read it honestly: single-video questions are near perfect; the misses are comparison questions
+(x04 found both videos but not the right passages, x05 partially). That is the next retrieval
+experiment (per-video candidates for comparison questions). Answer-level routing metrics
+(tier accuracy, unneeded/missed escalation, false-answer rate, cross-video citation accuracy) are
+implemented and unit-tested but **have not been run on real Gemini answers yet**.
 
 ---
 
