@@ -33,3 +33,12 @@ Free retrieval eval re-run matches the published `advanced_final` numbers exactl
 - Claim-level verification; native Gemini function calling; MCP client export (Notion/Obsidian).
 - Playlist import (needs the YouTube key).
 - Browser-check the new Notes / Lesson plan / Flashcards tabs (tested offline only so far).
+
+## UI redesign (2026-11-21, in progress)
+- Dashboard restyled as a classic, light study tool: paper background, ink text, deep-teal accent,
+  serif headings; top menu Library / Ask / Study / Explore / Research / Progress.
+- Every page opens with a guide: what it does, 3 numbered steps, and a tip; every Study/Explore
+  tool has a one-line explanation. Progress uses stat cards.
+- Browser-checked so far: sign-in, Library, Ask, Study (desktop). Not yet re-checked: Explore,
+  Research, Progress pages and the phone layout after the redesign; Sign-out button width fix
+  applied but not re-viewed.

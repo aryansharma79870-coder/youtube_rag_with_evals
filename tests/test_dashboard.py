@@ -41,7 +41,7 @@ def test_every_handler_returns_as_many_values_as_it_has_outputs(app):
         "register": lambda: app.register("n@example.com", "n", PW, PW),
         "restore": lambda: app.restore(token),
         "logout": lambda: app.logout("x"),
-        "show_page": lambda: app.show_page("Chat"),
+        "show_page": lambda: app.show_page("Ask"),
         "add_video": lambda: app.add_video(URL_B, token),
         "remove_video": lambda: app.remove_video(VID_B, token),
         "refresh_library": lambda: app.refresh_library(token),
@@ -287,8 +287,8 @@ def test_history_stats_are_per_user(app):
     tb, ub = login(app, "bob@example.com", "bob")
     app.add_video(URL_A, ta)
     app.send_chat("what is alphatensor?", [], None, ta, None, {})
-    assert "**1** | **1**" in app.load_history(ta)[0]
-    assert "**0** | **0**" in app.load_history(tb)[0]
+    assert 'data-stat="videos">1<' in app.load_history(ta)[0] and 'data-stat="conversations">1<' in app.load_history(ta)[0]
+    assert 'data-stat="videos">0<' in app.load_history(tb)[0] and 'data-stat="conversations">0<' in app.load_history(tb)[0]
     assert app.load_history("dead-token")[0] is not None        # quiet skip, no exception
 
 
@@ -358,7 +358,7 @@ def test_learning_handlers_return_files_quality_and_are_wired(app):
 
     kinds = sorted(a["kind"] for a in app.db.list_artifacts(uid))
     assert kinds == ["flashcards", "lesson_plan", "notes"]
-    assert "| **3** |" in app.load_history(token)[0]
+    assert 'data-stat="artifacts">3<' in app.load_history(token)[0]
 
 
 def test_learning_features_respect_isolation_and_fail_honestly(app):

@@ -32,7 +32,40 @@ from rendering import (link_citations, moments_md, render_chat_answer, render_so
                        research_sources_md, sources_panel_html, trace_md, video_cards_html)
 from service import conversation_history, friendly_error
 
-PAGES = ["Library", "Chat", "Research", "Studio", "Insights"]
+PAGES = ["Library", "Ask", "Study", "Explore", "Research", "Progress"]
+
+
+def guide_html(title: str, what: str, steps: list[str], tip: str = "") -> str:
+    """The short 'what is this / how do I use it' panel at the top of every page."""
+    items = "".join(f"<li>{st}</li>" for st in steps)
+    tip_html = f'<p class="guide-tip"><b>Tip</b> {tip}</p>' if tip else ""
+    return (f'<section class="guide"><h2>{title}</h2><p class="guide-what">{what}</p>'
+            f'<ol class="guide-steps">{items}</ol>{tip_html}</section>')
+
+
+def help_html(text: str) -> str:
+    return f'<p class="tab-help">{text}</p>'
+
+
+def stats_html(s: dict) -> str:
+    cards = [("videos", "Videos", "in your library"), ("conversations", "Conversations", "questions asked"),
+             ("study_guides", "Study guides", "one-page summaries"),
+             ("artifacts", "Notes, plans & cards", "study material made"),
+             ("quizzes", "Quizzes", "saved for practice"), ("research", "Research", "in-depth answers")]
+    body = "".join(f'<div class="stat"><span class="stat-n" data-stat="{k}">{s.get(k, 0)}</span>'
+                   f'<span class="stat-label">{label}</span><span class="stat-sub">{sub}</span></div>'
+                   for k, label, sub in cards)
+    return f'<div class="stats">{body}</div>'
+
+
+def hero_html() -> str:
+    return ('<div class="hero"><div class="mark">YR</div><h1>YouTube Research Copilot</h1>'
+            '<p class="hero-sub">Turn any YouTube video into a study companion.</p>'
+            '<ul class="hero-points">'
+            '<li><b>Ask</b> questions and get answers that link to the exact moment in the video.</li>'
+            '<li><b>Study</b> with notes, lesson plans, flashcards and quizzes made from the whole video.</li>'
+            '<li><b>Trust</b> what you read: every sentence is checked against its source.</li>'
+            '</ul></div>')
 _MARKER = re.compile(r"\[(\d+)\]")
 EMPTY_SOURCES = sources_panel_html([])
 
@@ -281,7 +314,7 @@ class DashboardApp:
                      if m["role"] == "assistant" and m.get("sources")), None)
         panel = (sources_panel_html(last["sources"], [int(n) for n in _MARKER.findall(last["content"])] or None)
                  if last else EMPTY_SOURCES)
-        return history, conv["id"], f"Reopened “{conv['title']}”", panel, gr.update(value="Chat"), {}
+        return history, conv["id"], f"Reopened “{conv['title']}”", panel, gr.update(value="Ask"), {}
 
     def record_feedback(self, iids: dict | None, evt: gr.LikeData):
         """M8: thumbs on a chat answer -> Level-4 feedback log (needs RAG_LOG=1 to have an id)."""
@@ -432,10 +465,7 @@ class DashboardApp:
         if not user:                       # e.g. right after logout: stay quiet, nothing to load
             return tuple(gr.skip() for _ in HISTORY_COMPONENTS)
         s = self.db.user_stats(user["user_id"])
-        stats = ("| Videos | Conversations | Research | Quizzes | Study guides | Notes, plans & cards |\n"
-                 "|:--:|:--:|:--:|:--:|:--:|:--:|\n"
-                 f"| **{s['videos']}** | **{s['conversations']}** | **{s['research']}** "
-                 f"| **{s['quizzes']}** | **{s['study_guides']}** | **{s['artifacts']}** |")
+        stats = stats_html(s)
         dd = self._history_dropdowns(user["user_id"])
         return stats, dd[0], dd[1], dd[3], dd[4]
 
@@ -475,163 +505,245 @@ class DashboardApp:
             c["iids"] = gr.State({})
             c["last_quiz"] = gr.State(None)
 
-            # ------------------------------------------------ auth card
-            with gr.Group(visible=True, elem_classes="auth-card") as c["auth_section"]:
-                gr.HTML('<div class="brand"><span class="logo">▶</span> YouTube Research Copilot</div>'
-                        '<p class="tagline">Ask your videos anything - with citations you can click.</p>')
-                c["auth_msg"] = gr.Markdown("")
-                with gr.Tabs():
-                    with gr.Tab("Log in"):
-                        login_email = gr.Textbox(label="Email", placeholder="you@example.com")
-                        login_pw = gr.Textbox(label="Password", type="password")
-                        login_btn = gr.Button("Log in", variant="primary")
-                    with gr.Tab("Create account"):
-                        reg_email = gr.Textbox(label="Email", placeholder="you@example.com")
-                        reg_user = gr.Textbox(label="Username")
-                        reg_pw = gr.Textbox(label="Password (8+ characters)", type="password")
-                        reg_confirm = gr.Textbox(label="Confirm password", type="password")
-                        reg_btn = gr.Button("Create account", variant="primary")
+            # ------------------------------------------------ welcome / sign in
+            with gr.Column(visible=True, elem_classes="auth-wrap") as c["auth_section"]:
+                gr.HTML(hero_html())
+                with gr.Group(elem_classes="auth-card"):
+                    c["auth_msg"] = gr.Markdown("")
+                    with gr.Tabs():
+                        with gr.Tab("Sign in"):
+                            login_email = gr.Textbox(label="Email", placeholder="you@example.com")
+                            login_pw = gr.Textbox(label="Password", type="password")
+                            login_btn = gr.Button("Sign in", variant="primary")
+                        with gr.Tab("Create account"):
+                            reg_email = gr.Textbox(label="Email", placeholder="you@example.com")
+                            reg_user = gr.Textbox(label="Your name")
+                            reg_pw = gr.Textbox(label="Password (at least 8 characters)", type="password")
+                            reg_confirm = gr.Textbox(label="Type the password again", type="password")
+                            reg_btn = gr.Button("Create account", variant="primary")
 
-            # ------------------------------------------------ app shell
-            with gr.Row(visible=False, elem_classes="shell") as c["main_section"]:
-                with gr.Column(scale=1, min_width=210, elem_classes="sidenav"):
-                    gr.HTML('<div class="brand sm"><span class="logo">▶</span> Research Copilot</div>')
-                    c["nav"] = gr.Radio(PAGES, value="Library", show_label=False, container=False,
-                                        elem_classes="nav-radio")
+            # ------------------------------------------------ app
+            with gr.Column(visible=False, elem_classes="app") as c["main_section"]:
+                with gr.Row(elem_classes="topbar", equal_height=True):
+                    gr.HTML('<div class="brand"><span class="mark sm">YR</span>'
+                            '<span>YouTube Research Copilot</span></div>', elem_classes="brand-wrap")
                     c["welcome"] = gr.Markdown("", elem_classes="who")
-                    logout_btn = gr.Button("Log out", size="sm", variant="secondary")
+                    logout_btn = gr.Button("Sign out", size="sm", variant="secondary", elem_classes="signout",
+                                           scale=0, min_width=96)
+                c["nav"] = gr.Radio(PAGES, value="Library", show_label=False, container=False,
+                                    elem_classes="nav")
 
-                with gr.Column(scale=5, elem_classes="content"):
+                with gr.Column(elem_classes="page"):
                     # ---- Library
-                    with gr.Group(visible=True) as page_library:
-                        gr.Markdown("## Library\nVideos you add are indexed once and stay available after restarts.")
-                        with gr.Row():
+                    with gr.Group(visible=True, elem_classes="pane") as page_library:
+                        gr.HTML(guide_html(
+                            "Your library",
+                            "Add the YouTube videos you want to learn from. Each video is prepared once "
+                            "and then stays here, ready for asking questions and making study material.",
+                            ["Paste a YouTube link. The video needs captions (most do).",
+                             "Click <b>Add video</b>. The first time takes about half a minute.",
+                             "Open <b>Ask</b>, <b>Study</b> or <b>Explore</b> to use it."],
+                            "Your videos stay in your library after you close the app."))
+                        with gr.Row(elem_classes="add-row"):
                             c["url_input"] = gr.Textbox(label="YouTube link", scale=5,
                                                         placeholder="https://www.youtube.com/watch?v=…")
-                            add_btn = gr.Button("Add video", variant="primary", scale=1)
+                            add_btn = gr.Button("Add video", variant="primary", scale=1, min_width=140)
                         c["add_status"] = gr.Markdown("")
+                        gr.HTML('<h3 class="section-title">Videos in your library</h3>')
                         c["library_html"] = gr.HTML("")
-                        with gr.Row():
-                            c["remove_dd"] = gr.Dropdown(label="Remove a video", choices=[], scale=4)
-                            remove_btn = gr.Button("Remove", variant="stop", scale=1)
-                            refresh_btn = gr.Button("Check indexes", scale=1)
+                        with gr.Accordion("Manage videos", open=False):
+                            with gr.Row():
+                                c["remove_dd"] = gr.Dropdown(label="Remove a video", choices=[], scale=4)
+                                remove_btn = gr.Button("Remove", variant="stop", scale=1)
+                                refresh_btn = gr.Button("Check all videos are ready", scale=2)
 
-                    # ---- Chat
-                    with gr.Group(visible=False) as page_chat:
-                        gr.Markdown("## Chat\nAsk across your library. Leave the scope empty to use all your videos.")
-                        with gr.Row():
-                            c["chat_scope"] = gr.Dropdown(label="Scope", multiselect=True, choices=[], scale=4,
-                                                          info="Optional: limit the question to specific videos")
-                            c["escalate"] = gr.Checkbox(label="Search wider if needed", value=True, scale=1,
-                                                        info="Other videos, then related videos, then the web")
-                            c["verify"] = gr.Checkbox(label="Check claims", value=True, scale=1,
-                                                      info="Verify each sentence against its cited excerpt")
-                        with gr.Row():
+                    # ---- Ask
+                    with gr.Group(visible=False, elem_classes="pane") as page_chat:
+                        gr.HTML(guide_html(
+                            "Ask your videos",
+                            "Ask a question in your own words. Answers use only what is said in your videos, "
+                            "and every sentence links to the exact moment it comes from.",
+                            ["Optional: choose which videos to search. Leave it empty to search all of them.",
+                             "Type your question and press <b>Enter</b>.",
+                             "Click a number such as <b>[1]</b> to jump to that moment in the video."],
+                            "<b>Search wider</b> looks in your other videos, related YouTube videos and then the "
+                            "web if your videos don't cover the question. <b>Check claims</b> verifies each "
+                            "sentence against the part of the video it cites."))
+                        with gr.Row(elem_classes="options-row"):
+                            c["chat_scope"] = gr.Dropdown(label="Videos to search", multiselect=True,
+                                                          choices=[], scale=3,
+                                                          info="Leave empty to search your whole library")
+                            with gr.Column(scale=2, min_width=240, elem_classes="toggles"):
+                                c["escalate"] = gr.Checkbox(label="Search wider if my videos don't answer",
+                                                            value=True)
+                                c["verify"] = gr.Checkbox(label="Check every claim against its source",
+                                                          value=True)
+                        with gr.Row(elem_classes="chat-row"):
                             with gr.Column(scale=3):
-                                c["chatbot"] = gr.Chatbot(label="Conversation", height=400, layout="bubble",
+                                c["chatbot"] = gr.Chatbot(label="Conversation", height=460, layout="panel",
                                                           feedback_options=["Like", "Dislike"],
                                                           buttons=["copy"], sanitize_html=True,
-                                                          placeholder="Your conversation will appear here.")
-                            with gr.Column(scale=2):
-                                gr.Markdown("**Sources**")
+                                                          placeholder="Your answers will appear here, "
+                                                                      "with links to the exact moments.")
+                            with gr.Column(scale=2, elem_classes="sources-col"):
+                                gr.HTML('<h3 class="section-title">Where the answer comes from</h3>')
                                 c["sources_html"] = gr.HTML(EMPTY_SOURCES)
-                        with gr.Row():
+                        with gr.Row(elem_classes="ask-row"):
                             c["chat_input"] = gr.Textbox(label="Your question", scale=5, lines=1,
-                                                         placeholder="Ask anything about your videos…")
-                            send_btn = gr.Button("Send", variant="primary", scale=1)
+                                                         placeholder="For example: What is the main idea of this video?")
+                            send_btn = gr.Button("Ask", variant="primary", scale=1, min_width=120)
                         with gr.Row():
-                            clear_btn = gr.Button("New conversation", size="sm")
-                            c["chat_status"] = gr.Markdown("")
+                            clear_btn = gr.Button("Start a new conversation", size="sm", variant="secondary")
+                            c["chat_status"] = gr.Markdown("", elem_classes="status")
+
+                    # ---- Study
+                    with gr.Group(visible=False, elem_classes="pane") as page_studio:
+                        gr.HTML(guide_html(
+                            "Study a video",
+                            "Turn one video into study material. Everything covers the whole video, not just "
+                            "the beginning, and every point links back to the moment it comes from.",
+                            ["Choose a tool: study guide, notes, lesson plan, flashcards or quiz.",
+                             "Pick a video from your library.",
+                             "Create it, read it here, and download it if you want to keep a copy."],
+                            "Start with <b>Notes</b> or a <b>Study guide</b>, then test yourself with "
+                            "<b>Flashcards</b> or a <b>Quiz</b>."))
+                        with gr.Tabs(elem_classes="tool-tabs"):
+                            with gr.Tab("Study guide"):
+                                gr.HTML(help_html("A one-page summary of the whole video: the main ideas, "
+                                                  "key terms, the steps explained and likely exam questions. "
+                                                  "It is saved, so opening it again is instant."))
+                                c["sg_video"] = gr.Dropdown(label="Video", choices=[])
+                                with gr.Row():
+                                    sg_btn = gr.Button("Create study guide", variant="primary")
+                                    sg_refresh = gr.Checkbox(label="Make a fresh one even if saved", value=False)
+                                c["sg_note"] = gr.Markdown("")
+                                c["sg_out"] = gr.Markdown("", elem_classes="doc")
+                            with gr.Tab("Notes"):
+                                gr.HTML(help_html("Short notes for the whole video, each with a clickable "
+                                                  "timestamp. Download them as a Markdown file for Obsidian, "
+                                                  "Notion or Word."))
+                                c["notes_video"] = gr.Dropdown(label="Video", choices=[])
+                                notes_btn = gr.Button("Create notes", variant="primary")
+                                c["notes_q"] = gr.Markdown("", elem_classes="status")
+                                c["notes_file"] = gr.DownloadButton("Download notes (.md)", visible=False)
+                                c["notes_out"] = gr.Markdown("", elem_classes="doc")
+                            with gr.Tab("Lesson plan"):
+                                gr.HTML(help_html("A step-by-step plan for learning from the video: what you "
+                                                  "will learn, which part to watch, what to do and a question "
+                                                  "to check yourself."))
+                                c["plan_video"] = gr.Dropdown(label="Video", choices=[])
+                                plan_btn = gr.Button("Create lesson plan", variant="primary")
+                                c["plan_q"] = gr.Markdown("", elem_classes="status")
+                                c["plan_file"] = gr.DownloadButton("Download lesson plan (.md)", visible=False)
+                                c["plan_out"] = gr.Markdown("", elem_classes="doc")
+                            with gr.Tab("Flashcards"):
+                                gr.HTML(help_html("Question-and-answer cards for revision. To use them in Anki, "
+                                                  "download the .tsv file and choose File → Import in Anki."))
+                                c["cards_video"] = gr.Dropdown(label="Video", choices=[])
+                                cards_btn = gr.Button("Create flashcards", variant="primary")
+                                c["cards_q"] = gr.Markdown("", elem_classes="status")
+                                with gr.Row():
+                                    c["cards_file"] = gr.DownloadButton("Download for Anki (.tsv)", visible=False)
+                                    c["cards_md_file"] = gr.DownloadButton("Download as text (.md)", visible=False)
+                                c["cards_out"] = gr.Markdown("", elem_classes="doc")
+                            with gr.Tab("Quiz"):
+                                gr.HTML(help_html("Multiple-choice questions spread across the whole video, with "
+                                                  "answers and explanations. Untick <b>Show answers</b> to test "
+                                                  "yourself first."))
+                                c["quiz_video"] = gr.Dropdown(label="Video", choices=[])
+                                quiz_topic = gr.Textbox(label="Topic (optional)",
+                                                        placeholder="Leave empty for the whole video")
+                                with gr.Row():
+                                    quiz_n = gr.Slider(3, 15, value=5, step=1, label="Number of questions")
+                                    quiz_reveal = gr.Checkbox(label="Show answers", value=True)
+                                with gr.Row():
+                                    quiz_btn = gr.Button("Create quiz", variant="primary")
+                                    quiz_save = gr.Button("Save quiz", variant="secondary")
+                                c["quiz_msg"] = gr.Markdown("", elem_classes="status")
+                                c["quiz_out"] = gr.Markdown("", elem_classes="doc")
+
+                    # ---- Explore
+                    with gr.Group(visible=False, elem_classes="pane") as page_explore:
+                        gr.HTML(guide_html(
+                            "Explore across videos",
+                            "Look across several videos at once: find where a topic is discussed, or see how "
+                            "two videos explain the same thing.",
+                            ["Choose <b>Find a moment</b> or <b>Compare two videos</b>.",
+                             "Type a topic and pick the videos.",
+                             "Click any timestamp to watch that part."]))
+                        with gr.Tabs(elem_classes="tool-tabs"):
+                            with gr.Tab("Find a moment"):
+                                gr.HTML(help_html("Type a topic to find exactly where it is discussed. Each "
+                                                  "result links to that second of the video."))
+                                moment_q = gr.Textbox(label="What are you looking for?",
+                                                      placeholder="For example: how the model is trained")
+                                c["moment_scope"] = gr.Dropdown(label="Videos to search (optional)",
+                                                                multiselect=True, choices=[])
+                                moment_btn = gr.Button("Find moments", variant="primary")
+                                c["moment_out"] = gr.Markdown("", elem_classes="doc")
+                            with gr.Tab("Compare two videos"):
+                                gr.HTML(help_html("Pick two videos and a topic to see where they agree, where "
+                                                  "they differ and whether they contradict each other, with "
+                                                  "timestamps from both."))
+                                cmp_topic = gr.Textbox(label="Topic", placeholder="For example: the future of AI")
+                                with gr.Row():
+                                    c["cmp_a"] = gr.Dropdown(label="First video", choices=[])
+                                    c["cmp_b"] = gr.Dropdown(label="Second video", choices=[])
+                                cmp_btn = gr.Button("Compare", variant="primary")
+                                c["cmp_out"] = gr.Markdown("", elem_classes="doc")
 
                     # ---- Research
-                    with gr.Group(visible=False) as page_research:
-                        gr.Markdown("## Deep research\nA bounded agent plans, calls tools (your library, web, ArXiv) and synthesises a cited answer.")
-                        c["research_q"] = gr.Textbox(label="Research question", lines=3)
-                        with gr.Row():
-                            use_web = gr.Checkbox(label="Web search", value=True)
-                            use_arxiv = gr.Checkbox(label="ArXiv", value=True)
-                            research_btn = gr.Button("Run research", variant="primary")
-                        c["research_out"] = gr.Markdown("")
-                        with gr.Accordion("How I answered (steps, cost)", open=False):
+                    with gr.Group(visible=False, elem_classes="pane") as page_research:
+                        gr.HTML(guide_html(
+                            "Research a question",
+                            "For bigger questions. The assistant breaks your question into steps, searches "
+                            "your videos first, then the web and research papers, and writes an answer with "
+                            "sources.",
+                            ["Write your question in full.",
+                             "Choose whether it may also use the web and research papers (ArXiv).",
+                             "Click <b>Start research</b>. It can take up to a minute."],
+                            "Open <b>How this answer was found</b> to see every step it took."))
+                        c["research_q"] = gr.Textbox(label="Your research question", lines=3,
+                                                     placeholder="For example: What do my videos say about AlphaFold, "
+                                                                 "and how does it compare with the original paper?")
+                        with gr.Row(elem_classes="options-row"):
+                            use_web = gr.Checkbox(label="Also search the web", value=True)
+                            use_arxiv = gr.Checkbox(label="Also search research papers (ArXiv)", value=True)
+                            research_btn = gr.Button("Start research", variant="primary", min_width=160)
+                        c["research_out"] = gr.Markdown("", elem_classes="doc")
+                        with gr.Accordion("How this answer was found", open=False):
                             c["research_trace"] = gr.Markdown("")
                         with gr.Accordion("Sources", open=True):
                             c["research_sources"] = gr.Markdown("")
 
-                    # ---- Studio
-                    with gr.Group(visible=False) as page_studio:
-                        gr.Markdown("## Studio")
-                        with gr.Tabs():
-                            with gr.Tab("Study guide"):
-                                c["sg_video"] = gr.Dropdown(label="Video", choices=[])
-                                with gr.Row():
-                                    sg_btn = gr.Button("Generate / load guide", variant="primary")
-                                    sg_refresh = gr.Checkbox(label="Regenerate even if saved", value=False)
-                                c["sg_note"] = gr.Markdown("")
-                                c["sg_out"] = gr.Markdown("")
-                            with gr.Tab("Quiz"):
-                                c["quiz_video"] = gr.Dropdown(label="Video", choices=[])
-                                quiz_topic = gr.Textbox(label="Topic (optional)")
-                                with gr.Row():
-                                    quiz_n = gr.Slider(3, 15, value=5, step=1, label="Questions")
-                                    quiz_reveal = gr.Checkbox(label="Show answers", value=True)
-                                with gr.Row():
-                                    quiz_btn = gr.Button("Generate quiz", variant="primary")
-                                    quiz_save = gr.Button("Save quiz")
-                                c["quiz_msg"] = gr.Markdown("")
-                                c["quiz_out"] = gr.Markdown("")
-                            with gr.Tab("Compare"):
-                                cmp_topic = gr.Textbox(label="Topic")
-                                with gr.Row():
-                                    c["cmp_a"] = gr.Dropdown(label="Video A", choices=[])
-                                    c["cmp_b"] = gr.Dropdown(label="Video B", choices=[])
-                                cmp_btn = gr.Button("Compare", variant="primary")
-                                c["cmp_out"] = gr.Markdown("")
-                            with gr.Tab("Moment search"):
-                                moment_q = gr.Textbox(label="What are you looking for?")
-                                c["moment_scope"] = gr.Dropdown(label="Scope", multiselect=True, choices=[])
-                                moment_btn = gr.Button("Find moments", variant="primary")
-                                c["moment_out"] = gr.Markdown("")
-                            with gr.Tab("Notes"):
-                                c["notes_video"] = gr.Dropdown(label="Video", choices=[])
-                                notes_btn = gr.Button("Generate notes", variant="primary")
-                                c["notes_q"] = gr.Markdown("")
-                                c["notes_file"] = gr.DownloadButton("Download .md", visible=False)
-                                c["notes_out"] = gr.Markdown("")
-                            with gr.Tab("Lesson plan"):
-                                c["plan_video"] = gr.Dropdown(label="Video", choices=[])
-                                plan_btn = gr.Button("Build lesson plan", variant="primary")
-                                c["plan_q"] = gr.Markdown("")
-                                c["plan_file"] = gr.DownloadButton("Download .md", visible=False)
-                                c["plan_out"] = gr.Markdown("")
-                            with gr.Tab("Flashcards"):
-                                c["cards_video"] = gr.Dropdown(label="Video", choices=[])
-                                cards_btn = gr.Button("Make flashcards", variant="primary")
-                                c["cards_q"] = gr.Markdown("")
-                                with gr.Row():
-                                    c["cards_file"] = gr.DownloadButton("Download for Anki (.tsv)", visible=False)
-                                    c["cards_md_file"] = gr.DownloadButton("Download .md", visible=False)
-                                c["cards_out"] = gr.Markdown("")
-
-                    # ---- Insights
-                    with gr.Group(visible=False) as page_insights:
-                        gr.Markdown("## Insights")
-                        c["stats"] = gr.Markdown("")
+                    # ---- Progress
+                    with gr.Group(visible=False, elem_classes="pane") as page_insights:
+                        gr.HTML(guide_html(
+                            "Your progress",
+                            "See what you have studied and pick up where you left off.",
+                            ["Check your totals below.",
+                             "Choose something you made before.",
+                             "Open it again with the button underneath."]))
+                        c["stats"] = gr.HTML("")
+                        gr.HTML('<h3 class="section-title">Open something you made before</h3>')
                         with gr.Row():
                             with gr.Column():
                                 c["conv_dd"] = gr.Dropdown(label="Conversations", choices=[])
-                                open_conv_btn = gr.Button("Reopen in Chat", size="sm")
-                            with gr.Column():
-                                c["research_dd"] = gr.Dropdown(label="Research sessions", choices=[])
-                                open_research_btn = gr.Button("View", size="sm")
-                            with gr.Column():
-                                c["quiz_dd"] = gr.Dropdown(label="Saved quizzes", choices=[])
-                                open_quiz_btn = gr.Button("Open in Studio", size="sm")
+                                open_conv_btn = gr.Button("Continue this conversation", size="sm",
+                                                          variant="secondary")
                             with gr.Column():
                                 c["guide_dd"] = gr.Dropdown(label="Study guides", choices=[])
-                                open_guide_btn = gr.Button("Open in Studio", size="sm")
-                        c["history_view"] = gr.Markdown("")
+                                open_guide_btn = gr.Button("Open study guide", size="sm", variant="secondary")
+                        with gr.Row():
+                            with gr.Column():
+                                c["quiz_dd"] = gr.Dropdown(label="Saved quizzes", choices=[])
+                                open_quiz_btn = gr.Button("Open quiz", size="sm", variant="secondary")
+                            with gr.Column():
+                                c["research_dd"] = gr.Dropdown(label="Research", choices=[])
+                                open_research_btn = gr.Button("Read research", size="sm", variant="secondary")
+                        c["history_view"] = gr.Markdown("", elem_classes="doc")
 
-            pages = [page_library, page_chat, page_research, page_studio, page_insights]
+            pages = [page_library, page_chat, page_studio, page_explore, page_research, page_insights]
             t = c["token"]
 
             def pick(*names):
@@ -652,8 +764,9 @@ class DashboardApp:
             login_pw.submit(self.login, [login_email, login_pw], enter)
             reg_btn.click(self.register, [reg_email, reg_user, reg_pw, reg_confirm], enter)
             reg_confirm.submit(self.register, [reg_email, reg_user, reg_pw, reg_confirm], enter)
+            # classic light design everywhere, even when the computer is in dark mode
             demo.load(self.restore, [t], enter,
-                      js="(t) => { document.body.classList.add('dark'); return [t]; }")
+                      js="(t) => { document.body.classList.remove('dark'); return [t]; }")
             logout_btn.click(self.logout, [t], pick(*[n for n, _ in RESET_VALUES]))
             c["nav"].change(self.show_page, [c["nav"]], pages).then(
                 self.load_history, [t], pick(*HISTORY_COMPONENTS), show_progress="hidden")
@@ -703,8 +816,10 @@ class DashboardApp:
                                 pick("chatbot", "active_conv", "chat_status", "sources_html", "nav", "iids"))
             open_research_btn.click(self.open_research, [c["research_dd"], t], [c["history_view"]])
             open_quiz_btn.click(self.open_quiz, [c["quiz_dd"], t],
-                                pick("quiz_out", "last_quiz", "quiz_video", "quiz_msg"))
-            open_guide_btn.click(self.open_guide, [c["guide_dd"], t], pick("sg_out", "sg_note", "sg_video"))
+                                pick("quiz_out", "last_quiz", "quiz_video", "quiz_msg")).then(
+                lambda: gr.update(value="Study"), None, [c["nav"]])
+            open_guide_btn.click(self.open_guide, [c["guide_dd"], t], pick("sg_out", "sg_note", "sg_video")).then(
+                lambda: gr.update(value="Study"), None, [c["nav"]])
         return demo
 
 
@@ -712,64 +827,184 @@ def build_dashboard(app: DashboardApp | None = None) -> gr.Blocks:
     return (app or DashboardApp()).build()
 
 
-THEME = gr.themes.Base(
-    primary_hue="indigo", neutral_hue="zinc", radius_size="md",
-    font=[gr.themes.GoogleFont("Inter"), "ui-sans-serif", "system-ui", "sans-serif"],
-    font_mono=[gr.themes.GoogleFont("JetBrains Mono"), "ui-monospace", "monospace"],
+PAPER, CARD, INK, MUTED, LINE = "#F6F3EC", "#FFFFFF", "#1F2A37", "#5A6573", "#E3DDD1"
+ACCENT, ACCENT_DARK, ACCENT_SOFT = "#0F6B63", "#0B534D", "#E5F1EF"
+
+_theme_vars = dict(
+    body_background_fill=PAPER, body_text_color=INK, body_text_color_subdued=MUTED,
+    background_fill_primary=CARD, background_fill_secondary=PAPER,
+    block_background_fill=CARD, block_border_color=LINE, block_border_width="1px",
+    block_label_text_color=MUTED, block_title_text_color=INK, block_info_text_color=MUTED,
+    border_color_primary=LINE, border_color_accent=ACCENT,
+    input_background_fill=CARD, input_border_color=LINE, input_border_color_focus=ACCENT,
+    input_placeholder_color="#9AA3AE",
+    button_primary_background_fill=ACCENT, button_primary_background_fill_hover=ACCENT_DARK,
+    button_primary_text_color="#FFFFFF", button_primary_border_color=ACCENT,
+    button_secondary_background_fill=CARD, button_secondary_background_fill_hover=PAPER,
+    button_secondary_text_color=INK, button_secondary_border_color=LINE,
+    color_accent=ACCENT, color_accent_soft=ACCENT_SOFT, checkbox_background_color_selected=ACCENT,
+    checkbox_border_color_selected=ACCENT, slider_color=ACCENT, link_text_color=ACCENT,
+    link_text_color_hover=ACCENT_DARK, link_text_color_visited=ACCENT,
+    table_border_color=LINE, panel_background_fill=CARD, panel_border_color=LINE,
 )
+# Same values for dark mode, so the classic look never flips to a dark "AI dashboard".
+import inspect as _inspect
+_allowed = set(_inspect.signature(gr.themes.Base.set).parameters)
+_theme_vars.update({f"{k}_dark": v for k, v in list(_theme_vars.items()) if f"{k}_dark" in _allowed})
+_theme_vars = {k: v for k, v in _theme_vars.items() if k in _allowed}
+
+THEME = gr.themes.Base(
+    primary_hue=gr.themes.colors.teal, neutral_hue=gr.themes.colors.stone, radius_size="sm",
+    font=[gr.themes.GoogleFont("Source Sans 3"), "Segoe UI", "system-ui", "sans-serif"],
+    font_mono=[gr.themes.GoogleFont("IBM Plex Mono"), "ui-monospace", "monospace"],
+).set(**_theme_vars)
 
 CSS = """
-:root { --bg:#0b0b0f; --panel:#12121a; --line:#23232f; --text:#e7e7ee; --muted:#8b8b9e; --accent:#7c83ff; }
-body, .gradio-container { background: var(--bg) !important; color: var(--text); }
+@import url('https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&display=swap');
+:root { --paper:#F6F3EC; --card:#FFFFFF; --ink:#1F2A37; --muted:#5A6573; --line:#E3DDD1;
+        --accent:#0F6B63; --accent-dark:#0B534D; --accent-soft:#E5F1EF; --tip:#FBF4E2; --tip-line:#E8D6A6;
+        --serif:'Source Serif 4', Georgia, 'Times New Roman', serif; }
+body, .gradio-container { background: var(--paper) !important; color: var(--ink) !important; }
+.gradio-container { max-width: 1180px !important; margin: 0 auto !important; }
 footer { display: none !important; }
-.auth-card { max-width: 440px; margin: 7vh auto; padding: 0 !important; background: transparent !important;
-  border: 0 !important; box-shadow: none !important; }
-.auth-card > * { border-radius: 14px; }
-.content a, .prose a, .message a, .md a { color: #a5acff !important; text-decoration: underline; }
-.brand { font-weight: 650; font-size: 20px; letter-spacing: -.01em; }
-.brand.sm { font-size: 15px; margin-bottom: 14px; }
-.logo { display:inline-flex; width:26px; height:26px; align-items:center; justify-content:center;
-  background: var(--accent); color:#fff; border-radius:7px; font-size:12px; margin-right:6px; }
-.tagline { color: var(--muted); margin: 6px 0 16px; }
-.shell { gap: 0; min-height: 92vh; flex-wrap: nowrap; }
-.sidenav { position: sticky; top: 0; align-self: flex-start; height: 100vh; padding: 18px 12px;
-  border-right: 1px solid var(--line); background: var(--panel); }
-.content { padding: 22px 28px; max-width: 1180px; width: 100%; }
-.nav-radio label { width: 100%; padding: 8px 12px; border-radius: 8px; border: 0 !important;
-  background: transparent !important; color: var(--muted); cursor: pointer; }
-.nav-radio label:hover { background: #1b1b27 !important; color: var(--text); }
-.nav-radio label.selected { background: #1f2040 !important; color: #fff; }
-.nav-radio input { display: none; }
-.who { color: var(--muted); font-size: 13px; margin-top: 10px; }
-.vgrid { display:grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap:14px; margin: 8px 0 14px; }
-.vcard { background: var(--panel); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
-.vcard img, .thumb-ph { width:100%; aspect-ratio:16/9; object-fit:cover; background:#1b1b27; display:block; }
-.vmeta { padding:10px 12px; display:flex; flex-direction:column; gap:5px; font-size:13px; }
-.vmeta b { font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+h1, h2, h3, .prose h1, .prose h2, .prose h3 { font-family: var(--serif) !important; color: var(--ink) !important;
+  letter-spacing: -0.005em; }
+a, .prose a, .md a, .message a { color: var(--accent) !important; }
+a:hover { color: var(--accent-dark) !important; }
+
+/* ---------- sign-in */
+.auth-wrap { max-width: 980px; margin: 6vh auto 0 !important; display: grid !important;
+  grid-template-columns: 1.1fr 1fr; gap: 40px; align-items: start; }
+.hero { padding: 8px 4px; }
+.hero h1 { font-size: 34px; line-height: 1.15; margin: 18px 0 8px; }
+.hero-sub { font-size: 18px; color: var(--muted); margin: 0 0 22px; }
+.hero-points { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
+.hero-points li { padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 6px;
+  color: var(--ink); line-height: 1.45; }
+.hero-points b { color: var(--accent); }
+.mark { width: 44px; height: 44px; border-radius: 6px; background: var(--accent); color: #fff;
+  display: inline-flex; align-items: center; justify-content: center; font-family: var(--serif);
+  font-weight: 600; font-size: 17px; letter-spacing: .02em; }
+.mark.sm { width: 32px; height: 32px; font-size: 13px; margin-right: 10px; }
+.auth-card { background: var(--card) !important; border: 1px solid var(--line) !important; border-radius: 8px !important;
+  padding: 18px !important; box-shadow: 0 1px 2px rgba(31,42,55,.04), 0 8px 24px rgba(31,42,55,.06) !important; }
+
+/* ---------- app frame */
+.app { gap: 0 !important; }
+.topbar { align-items: center !important; padding: 14px 4px 10px; border-bottom: 1px solid var(--line);
+  background: transparent !important; flex-wrap: nowrap !important; }
+.brand { display: flex; align-items: center; font-family: var(--serif); font-weight: 600; font-size: 19px;
+  color: var(--ink); white-space: nowrap; }
+.brand-wrap { flex: 1 1 auto !important; }
+.who { flex: 0 0 auto !important; color: var(--muted); text-align: right; margin-right: 8px; }
+.who p { margin: 0 !important; }
+.signout { flex: 0 0 auto !important; min-width: 96px !important; max-width: 120px; min-height: 34px; }
+.topbar > * { min-width: 0; }
+
+/* top menu */
+.nav { padding: 6px 0 0; border-bottom: 1px solid var(--line); background: transparent !important; }
+.nav .wrap { gap: 2px !important; flex-wrap: wrap; }
+.nav label { background: transparent !important; border: 0 !important; border-bottom: 3px solid transparent !important;
+  border-radius: 0 !important; padding: 10px 16px !important; color: var(--muted) !important; font-weight: 600;
+  font-size: 15.5px; cursor: pointer; box-shadow: none !important; }
+.nav label:hover { color: var(--ink) !important; }
+.nav label.selected { color: var(--accent) !important; border-bottom-color: var(--accent) !important; }
+.nav input { display: none !important; }
+
+.page { padding: 22px 0 40px; }
+.pane { background: transparent !important; border: 0 !important; box-shadow: none !important; gap: 14px !important; }
+/* Gradio paints a group's inner "styler" with the border colour (to draw separators). For whole
+   pages and the sign-in card that reads as a second, darker sheet - make it transparent. */
+.pane > .styler, .pane .styler, .auth-card .styler { background: transparent !important; gap: 14px !important; }
+.auth-card .block, .auth-card .form { border: 0 !important; box-shadow: none !important; }
+
+/* ---------- page guide */
+.guide { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--accent);
+  border-radius: 6px; padding: 18px 22px 14px; }
+.guide h2 { margin: 0 0 6px !important; font-size: 26px; }
+.guide-what { color: var(--muted); font-size: 16px; margin: 0 0 12px; max-width: 760px; line-height: 1.5; }
+.guide-steps { margin: 0 0 6px; padding-left: 0; list-style: none; counter-reset: step; display: grid;
+  grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.guide-steps li { counter-increment: step; position: relative; padding: 10px 12px 10px 44px; background: var(--paper);
+  border-radius: 6px; line-height: 1.4; font-size: 14.5px; }
+.guide-steps li::before { content: counter(step); position: absolute; left: 12px; top: 10px; width: 22px; height: 22px;
+  border-radius: 50%; background: var(--accent); color: #fff; font-size: 12.5px; font-weight: 700;
+  display: flex; align-items: center; justify-content: center; }
+.guide-tip { margin: 10px 0 2px; padding: 9px 12px; background: var(--tip); border: 1px solid var(--tip-line);
+  border-radius: 6px; font-size: 14px; line-height: 1.45; }
+.guide-tip b:first-child { color: #8A6A16; margin-right: 6px; text-transform: uppercase; font-size: 12px;
+  letter-spacing: .06em; }
+.tab-help { margin: 4px 0 10px; color: var(--muted); font-size: 15px; line-height: 1.5; max-width: 780px; }
+.section-title { font-size: 19px !important; margin: 10px 0 4px !important; }
+.status, .status p { color: var(--muted) !important; font-size: 14px !important; }
+.doc { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 4px 22px; }
+.doc:empty, .doc:has(> .prose:empty) { display: none; }
+
+/* tool tabs inside a page */
+.tool-tabs > .tab-wrapper button, .tool-tabs button[role=tab] { font-weight: 600 !important; font-size: 15px !important; }
+.tool-tabs button[role=tab][aria-selected=true] { color: var(--accent) !important; }
+
+/* ---------- library cards */
+.vgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 16px; margin: 4px 0 8px; }
+.vcard { background: var(--card); border: 1px solid var(--line); border-radius: 6px; overflow: hidden;
+  transition: box-shadow .15s; }
+.vcard:hover { box-shadow: 0 6px 18px rgba(31,42,55,.08); }
+.vcard img, .thumb-ph { width: 100%; aspect-ratio: 16/9; object-fit: cover; background: #ECE7DC; display: block; }
+.vmeta { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
+.vmeta b { font-size: 15px; line-height: 1.3; color: var(--ink); display: -webkit-box; -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical; overflow: hidden; }
 .vmeta span { color: var(--muted); }
-.vmeta a { color: var(--muted); font-family: var(--font-mono); font-size:11px; }
-.chip { display:inline-block; width:fit-content; padding:2px 8px; border-radius:999px; font-size:11px; }
-.chip.ok { background:#10301f; color:#5be39b; } .chip.idle { background:#2a2a38; color:var(--muted); }
-.src-list { display:flex; flex-direction:column; gap:8px; max-height:480px; overflow:auto; }
-.src-card { display:flex; gap:10px; padding:10px; background:var(--panel); border:1px solid var(--line);
-  border-radius:10px; color:var(--text); text-decoration:none; }
+.vmeta a { color: var(--muted) !important; font-family: var(--font-mono); font-size: 11.5px; }
+.chip { display: inline-block; width: fit-content; padding: 2px 9px; border-radius: 3px; font-size: 12px; font-weight: 600; }
+.chip.ok { background: var(--accent-soft); color: var(--accent); }
+.chip.idle { background: #F0ECE3; color: var(--muted); }
+
+/* ---------- sources */
+.src-list { display: flex; flex-direction: column; gap: 10px; max-height: 470px; overflow: auto; }
+.src-card { display: flex; gap: 12px; padding: 12px; background: var(--card); border: 1px solid var(--line);
+  border-radius: 6px; color: var(--ink) !important; text-decoration: none; }
 .src-card:hover { border-color: var(--accent); }
-.src-n { flex:none; width:22px; height:22px; border-radius:6px; background:#1f2040; color:#aab0ff;
-  display:flex; align-items:center; justify-content:center; font-size:12px; }
-.src-body { display:flex; flex-direction:column; font-size:12.5px; gap:2px; }
-.src-body em { color: var(--accent); font-style: normal; } .src-body span { color: var(--muted); }
-.empty-state { padding: 28px; text-align:center; color: var(--muted); border:1px dashed var(--line);
-  border-radius: 12px; }
-ul.options, .options { background: var(--panel) !important; border: 1px solid var(--line) !important;
-  border-radius: 10px; z-index: 1000 !important; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
-ul.options li:hover, ul.options li.active { background: #1f2040 !important; }
-/* The open menu is position:fixed inside its block; later blocks (e.g. the button below) paint on
-   top unless the block holding an open dropdown is lifted into a higher stacking layer. */
-.block:has(div.options), .form:has(div.options) { z-index: 1000 !important; position: relative;
-  overflow: visible !important; }
-ul.option-list li.item:hover, ul.option-list li.item.active { background: #1f2040 !important; }
-@media (max-width: 800px) { .shell { flex-wrap: wrap; } .sidenav { height:auto; position:static; width:100%; }
-  .content { padding: 14px; } }
+.src-n { flex: none; width: 24px; height: 24px; border-radius: 4px; background: var(--accent-soft); color: var(--accent);
+  display: flex; align-items: center; justify-content: center; font-size: 12.5px; font-weight: 700; }
+.src-body { display: flex; flex-direction: column; font-size: 13.5px; gap: 3px; line-height: 1.4; }
+.src-body em { color: var(--accent); font-style: normal; font-weight: 600; }
+.src-body span { color: var(--muted); }
+.empty-state { padding: 26px 18px; text-align: center; color: var(--muted); background: var(--card);
+  border: 1px dashed var(--line); border-radius: 6px; line-height: 1.5; }
+
+/* ---------- progress */
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.stat { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px;
+  display: flex; flex-direction: column; }
+.stat-n { font-family: var(--serif); font-size: 32px; font-weight: 600; color: var(--accent); line-height: 1.1; }
+.stat-label { font-weight: 600; margin-top: 4px; }
+.stat-sub { color: var(--muted); font-size: 13px; }
+
+/* ---------- chat */
+.toggles { gap: 6px !important; justify-content: center; }
+.chat-row { gap: 16px !important; }
+.message.bot, .bot { background: var(--card) !important; }
+.message.user, .user { background: var(--accent-soft) !important; }
+
+/* ---------- dropdown menus (open menu must sit above later blocks) */
+ul.options, .options { background: var(--card) !important; border: 1px solid var(--line) !important;
+  border-radius: 6px; z-index: 1000 !important; box-shadow: 0 10px 28px rgba(31,42,55,.14); }
+ul.option-list li.item { color: var(--ink) !important; }
+ul.option-list li.item:hover, ul.option-list li.item.active { background: var(--accent-soft) !important; }
+.block:has(div.options), .form:has(div.options) { z-index: 1000 !important; position: relative; overflow: visible !important; }
+
+/* ---------- small screens */
+@media (max-width: 860px) {
+  .auth-wrap { grid-template-columns: 1fr; gap: 18px; margin-top: 3vh !important; }
+  .hero h1 { font-size: 27px; }
+  .guide-steps { grid-template-columns: 1fr; }
+  .stats { grid-template-columns: repeat(2, 1fr); }
+  .nav .wrap { flex-wrap: nowrap; overflow-x: auto; }
+  .nav label { padding: 9px 12px !important; font-size: 14.5px; white-space: nowrap; }
+  .who { display: none !important; }
+  .brand { font-size: 16px; }
+  .page { padding-top: 14px; }
+}
 """
 
 
