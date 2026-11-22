@@ -1,6 +1,6 @@
-# Progress (updated 2026-11-20)
+# Progress (updated 2026-11-22)
 
-`python -m pytest -q tests` -> **220 passed** (baseline before the repair work: 79).
+`python -m pytest -q tests` -> **234 passed** (baseline before the repair work: 79).
 Free retrieval eval re-run matches the published `advanced_final` numbers exactly.
 
 ## Done (committed, tested)
@@ -34,11 +34,11 @@ Free retrieval eval re-run matches the published `advanced_final` numbers exactl
 - Playlist import (needs the YouTube key).
 - Browser-check the new Notes / Lesson plan / Flashcards tabs (tested offline only so far).
 
-## UI redesign (2026-11-21, in progress)
+## UI redesign (2026-11-21, browser-verified 2026-11-22)
 - Dashboard restyled as a classic, light study tool: paper background, ink text, deep-teal accent,
   serif headings; top menu Library / Ask / Study / Explore / Research / Progress.
 - Every page opens with a guide: what it does, 3 numbered steps, and a tip; every Study/Explore
   tool has a one-line explanation. Progress uses stat cards.
-- Browser-checked so far: sign-in, Library, Ask, Study (desktop). Not yet re-checked: Explore,
-  Research, Progress pages and the phone layout after the redesign; Sign-out button width fix
-  applied but not re-viewed.
+- Browser-checked: sign-in and all six pages at desktop (1280 px) and phone (375 px) width.
+  Phone fixes: header and Sign out fit, menu wraps onto two lines, Study's extra tools move into
+  a "..." menu instead of widening the page; empty output boxes are hidden.

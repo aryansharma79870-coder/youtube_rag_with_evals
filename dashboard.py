@@ -523,7 +523,7 @@ class DashboardApp:
                             reg_btn = gr.Button("Create account", variant="primary")
 
             # ------------------------------------------------ app
-            with gr.Column(visible=False, elem_classes="app") as c["main_section"]:
+            with gr.Column(visible=False, elem_classes="app-shell") as c["main_section"]:
                 with gr.Row(elem_classes="topbar", equal_height=True):
                     gr.HTML('<div class="brand"><span class="mark sm">YR</span>'
                             '<span>YouTube Research Copilot</span></div>', elem_classes="brand-wrap")
@@ -890,13 +890,17 @@ a:hover { color: var(--accent-dark) !important; }
   padding: 18px !important; box-shadow: 0 1px 2px rgba(31,42,55,.04), 0 8px 24px rgba(31,42,55,.06) !important; }
 
 /* ---------- app frame */
-.app { gap: 0 !important; }
+.app-shell { gap: 0 !important; min-width: 0; }
 .topbar { align-items: center !important; padding: 14px 4px 10px; border-bottom: 1px solid var(--line);
   background: transparent !important; flex-wrap: nowrap !important; }
 .brand { display: flex; align-items: center; font-family: var(--serif); font-weight: 600; font-size: 19px;
   color: var(--ink); white-space: nowrap; }
-.brand-wrap { flex: 1 1 auto !important; }
-.who { flex: 0 0 auto !important; color: var(--muted); text-align: right; margin-right: 8px; }
+/* Gradio blocks default to width:100%; in the header the brand takes the free space, the name
+   stays compact and the button sits at the end. */
+.topbar > .block { width: auto !important; }
+.brand-wrap { flex: 1 1 auto !important; min-width: 280px !important; }
+.who { flex: 0 1 auto !important; max-width: 260px; color: var(--muted); text-align: right; margin-right: 8px;
+  padding: 0 !important; background: transparent !important; border: 0 !important; }
 .who p { margin: 0 !important; }
 .signout { flex: 0 0 auto !important; min-width: 96px !important; max-width: 120px; min-height: 34px; }
 .topbar > * { min-width: 0; }
@@ -938,9 +942,17 @@ a:hover { color: var(--accent-dark) !important; }
 .section-title { font-size: 19px !important; margin: 10px 0 4px !important; }
 .status, .status p { color: var(--muted) !important; font-size: 14px !important; }
 .doc { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 4px 22px; }
-.doc:empty, .doc:has(> .prose:empty) { display: none; }
+/* hide result areas until there is something in them (no empty bars on fresh pages) */
+.doc:not(:has(p, li, h1, h2, h3, h4, table, pre, blockquote)) { display: none !important; }
+/* secondary buttons need a visible outline on white panels */
+.pane button.secondary, .app-shell button.secondary { border: 1px solid var(--line) !important;
+  background: var(--card) !important; color: var(--ink) !important; }
+.pane button.secondary:hover, .app-shell button.secondary:hover { border-color: var(--accent) !important;
+  color: var(--accent) !important; }
 
-/* tool tabs inside a page */
+/* tool tabs inside a page. Gradio keeps an invisible measuring copy of the tab bar; clip it
+   horizontally so it cannot widen the page on phones (extra tabs go into Gradio's "more" menu). */
+.tabs { overflow-x: clip !important; }
 .tool-tabs > .tab-wrapper button, .tool-tabs button[role=tab] { font-weight: 600 !important; font-size: 15px !important; }
 .tool-tabs button[role=tab][aria-selected=true] { color: var(--accent) !important; }
 
@@ -999,10 +1011,18 @@ ul.option-list li.item:hover, ul.option-list li.item.active { background: var(--
   .hero h1 { font-size: 27px; }
   .guide-steps { grid-template-columns: 1fr; }
   .stats { grid-template-columns: repeat(2, 1fr); }
-  .nav .wrap { flex-wrap: nowrap; overflow-x: auto; }
-  .nav label { padding: 9px 12px !important; font-size: 14.5px; white-space: nowrap; }
+  /* six menu items do not fit one phone line: wrap them (all stay visible, no sideways page) */
+  .nav, .nav .wrap { min-width: 0 !important; max-width: 100%; }
+  .nav .wrap { flex-wrap: wrap !important; }
+  .nav label { padding: 8px 10px !important; font-size: 14.5px; white-space: nowrap; }
   .who { display: none !important; }
-  .brand { font-size: 16px; }
+  .brand { font-size: 15px; white-space: normal; line-height: 1.2; }
+  .brand-wrap { min-width: 0 !important; }
+  .signout { min-width: 76px !important; }
+  .topbar { gap: 8px !important; }
+  .gradio-container { padding-left: 12px !important; padding-right: 12px !important; }
+  .guide { padding: 14px 14px 10px; }
+  .guide h2 { font-size: 22px; }
   .page { padding-top: 14px; }
 }
 """
