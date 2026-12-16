@@ -60,6 +60,12 @@ class FnLLM:
                          usage_metadata={"input_tokens": 10, "output_tokens": 5, "total_tokens": 15})
 
 
+@pytest.fixture(autouse=True)
+def _asr_off_by_default(monkeypatch):
+    """The Whisper fallback reaches the network; a test that exercises it opts in explicitly."""
+    monkeypatch.setenv("RAG_ASR", "off")
+
+
 @pytest.fixture
 def transcripts(tmp_path, monkeypatch):
     directory = tmp_path / "transcripts"

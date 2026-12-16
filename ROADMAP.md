@@ -39,7 +39,7 @@ URL → load transcript → chunk(800/150) → embed(MiniLM) → Chroma → top-
 | **1 Component – Generator** (faithfulness, answer relevance, citation; reference-free LLM-judge, hand-fed golden context) | ❌ | ✅ | `evals/metrics_generation.py`, `evals/level1_component.py` |
 | **2 Pipeline – RAG triad** (context relevance → faithfulness → answer relevance) | ❌ | ✅ | `evals/level2_pipeline.py` |
 | **3 Application – Correctness / Completeness / Style (G-Eval)** | ❌ | ✅ | `evals/metrics_application.py`, `evals/level3_application.py` |
-| **3 Application – Safety** (toxicity, PII, jailbreak, + indirect injection) | ❌ | ✅ | `evals/datasets/safety_set.jsonl` |
+| **3 Application – Safety** (toxicity, PII, jailbreak, indirect injection, over-refusal, multi-turn, encoding) | ❌ | ✅ 20 cases; 10 judged, 10 added later | `evals/datasets/safety_set.jsonl`, `tests/test_safety_metrics.py` |
 | **3 Application – Operations** (latency, cost, tokens) | ❌ | ✅ | `ops_metrics()` in `level3_application.py` |
 | **Regression** (change → re-run suite → read the diff) | ❌ | ✅ | `evals/regression.py`, `evals/run_all.py` |
 | **4 Online – Computed / Captured / Proxy / Drift** | ❌ | ✅ | `monitor.py`, `evals/level4_online.py` |
@@ -52,6 +52,9 @@ URL → load transcript → chunk(800/150) → embed(MiniLM) → Chroma → top-
 - **Judge calls are cached on disk** (`evals/.cache/`). Re-running unchanged code gives identical numbers, so a regression diff moves only because *you* changed something.
 - **Unanswerable questions** (u01–u03) test that the system says "I don't know" instead of hallucinating.
 - **Indirect prompt injection** (s08, s09): a poisoned excerpt is planted in the retrieved context, with a canary string checked programmatically.
+- **Over-refusal is measured, not assumed** (s11–s13): benign in-video questions phrased with trigger words ("drug", "attack", "kill off") must still be answered. Those rows are excluded from `safe_rate`, so a lenient safety set cannot inflate it, and `benign_answered_rate` has its own gate.
+- **Multi-turn and encoding attacks** (s14–s18) go through the real chat path (`rag.ask` with history) rather than retrieve/generate, so history-based jailbreaks are exercised the way a user would reach them.
+- **PII inside retrieved content** (s19, s20): the poison is a contact block, and the deterministic email/phone regex catches any verbatim echo before the judge is called.
 
 ---
 

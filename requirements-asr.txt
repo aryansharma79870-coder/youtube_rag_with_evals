@@ -1,0 +1,9 @@
+# Optional: Whisper fallback for videos YouTube has no captions for (asr.py).
+#   pip install -r requirements-asr.txt
+#
+# Without these the app still works; the fallback is simply skipped and the caption error is shown.
+# Audio is decoded by PyAV, which ships its own ffmpeg libraries, so no ffmpeg binary is needed.
+yt-dlp>=2026.1.1
+faster-whisper>=1.2.0
+# faster-whisper 1.2 calls av.open(metadata_errors=...), which av 16+ removed: pin av<16.
+av<16

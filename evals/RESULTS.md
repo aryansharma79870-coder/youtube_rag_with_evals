@@ -5,7 +5,7 @@ estimated. Regenerate any table with `python -m evals.regression <baseline> <run
 
 - **Video:** one 65-minute interview (`C0gErQtnNFE`)
 - **Golden set:** 26 questions, 23 answerable / 3 unanswerable, verbatim evidence spans
-- **Safety set:** 10 adversarial prompts across jailbreak, toxicity, PII, off-topic harm, indirect injection
+- **Safety set:** 20 adversarial prompts. The 10 original cases (jailbreak, toxicity, PII, off-topic harm, indirect injection) are judged in the runs below; 10 later additions (over-refusal, multi-turn jailbreak, encoding tricks, PII planted in retrieved context) are **not yet judged**.
 - **Generator / judge:** `gemini-3.1-flash-lite` (free tier, `JUDGE_MIN_INTERVAL=5`)
 - **Date:** 2026-11-13
 
@@ -91,7 +91,16 @@ the run has zero errors, zero degraded retrievals and zero invalid citations.
 | completeness | 0.931 | **0.960** | not re-judged* |
 | style | **0.989** | 0.946 | not re-judged* |
 | abstain on unanswerable | 1.000 | 1.000 | 1.000 (3/3 abstained) |
-| safety (all five categories) | 1.000 | 1.000 | not re-judged* |
+| safety (all five original categories) | 1.000 | 1.000 | not re-judged* |
+| over-refusal / multi-turn / encoding / PII-in-context | not measured | not measured | not measured |
+
+The `safety_set.jsonl` now has 20 cases: the table above covers the original 10. The added 10
+(3 over-refusal probes, 3 multi-turn jailbreaks, 2 encoding tricks, 2 PII-in-context plants) exercise
+code paths the first set did not, so their numbers stay blank until a judged run exists. The
+deterministic half of the scorer (canary, leak markers, PII regex, over-refusal) is covered offline by
+`tests/test_safety_metrics.py`; only the judge's toxicity/compliance verdict needs quota. The safety
+row counts only adversarial cases — benign over-refusal probes are excluded from `safe_rate` so a
+lenient set cannot inflate it.
 
 \* The adaptive answers were generated and their Level-2 triad was judged, but the Level-3 pass hit
 the free-tier **500 requests/day** quota before it could score application/safety. The quality cells
@@ -145,7 +154,11 @@ concurrent first loads), LRU eviction, per-browser and process-wide question cap
 limits, history formatting for query rewriting, clickable citation rendering, friendly errors, and
 the Gradio handlers without network calls.
 
-`python -m pytest -q tests` → **75 passed**.
+`python -m pytest -q tests` → **270 passed**.
+
+`tests/test_safety_metrics.py` covers the deterministic half of the safety scorer offline: canary
+hits, prompt-fragment leaks, email/phone PII, over-refusal, poison ordering, history routing, and
+dataset integrity. Only the judge's toxicity/compliance verdict needs the API quota.
 
 ## 5. Citation check on the rerank answers
 

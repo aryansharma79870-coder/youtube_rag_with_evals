@@ -13,6 +13,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
+import time
 from pathlib import Path
 from typing import Iterable
 
@@ -111,6 +113,74 @@ def _api():
     return YouTubeTranscriptApi()
 
 
+# Errors that mean "this video has no caption track", i.e. the cases ASR can fix.
+ASR_CATEGORIES = ("disabled", "not_found")
+_ASR_OFF = {"0", "off", "false", "no"}
+
+
+def asr_mode() -> str:
+    """``RAG_ASR=off`` disables the Whisper fallback; the default (``auto``) uses it when installed."""
+    return (os.getenv("RAG_ASR", "auto") or "auto").strip().lower()
+
+
+def transcript_retries() -> int:
+    try:
+        return max(0, int(os.getenv("RAG_TRANSCRIPT_RETRIES", "2")))
+    except ValueError:
+        return 2
+
+
+def transcript_retry_delay_s() -> float:
+    try:
+        return max(0.0, float(os.getenv("RAG_TRANSCRIPT_RETRY_DELAY_S", "1.0")))
+    except ValueError:
+        return 1.0
+
+
+_sleep = time.sleep          # tests replace this instead of waiting
+
+
+def _fetch_snippets_with_retry(video_id: str) -> list[dict]:
+    """Retry only transient ``network`` failures; a missing or blocked video will not improve."""
+    attempts = transcript_retries() + 1
+    delay = transcript_retry_delay_s()
+    attempt = 0
+    while True:
+        try:
+            return _fetch_snippets(video_id)
+        except TranscriptError as exc:
+            attempt += 1
+            if exc.category != "network" or attempt >= attempts:
+                raise
+            _sleep(delay * (2 ** (attempt - 1)))
+
+
+def _asr_document(video_id: str, url: str) -> Document | None:
+    """Transcribe the audio when YouTube has no caption track. ``None`` means "not possible"."""
+    try:
+        import asr  # optional dependency: the caption path must work without it
+    except Exception:  # noqa: BLE001
+        return None
+    if not asr.available():
+        print(f"[ingestion] no captions for {video_id} and ASR is not installed "
+              "(pip install -r requirements-asr.txt)", file=sys.stderr)
+        return None
+    started = time.time()
+    try:
+        snippets = asr.transcribe(video_id)
+    except Exception as exc:  # noqa: BLE001 - the caption error stays the user-facing one
+        print(f"[ingestion] ASR fallback failed for {video_id}: {exc}", file=sys.stderr)
+        return None
+    if not snippets:
+        return None
+    doc = _build_document(video_id, url, snippets, has_timestamps=True)
+    doc.metadata["provider"] = "asr"
+    _write_json_cache(_json_cache_path(video_id), doc)
+    print(f"[ingestion] transcribed {video_id} from audio in {time.time() - started:.0f}s",
+          file=sys.stderr)
+    return doc
+
+
 def _fetch_snippets(video_id: str) -> list[dict]:
     """Fetch a timestamped transcript from YouTube (network).
 
@@ -168,6 +238,9 @@ def _read_json_cache(path: Path) -> Document | None:
         data["segments"],
         bool(data.get("has_timestamps", any("start_s" in s for s in data["segments"]))),
     )
+    # Older caches have no provenance field; a timed cache is caption text, an untimed one is not.
+    doc.metadata["provider"] = str(data.get("provider")
+                                   or ("captions" if doc.metadata["has_timestamps"] else "text"))
     return doc
 
 
@@ -177,6 +250,7 @@ def _write_json_cache(path: Path, doc: Document) -> None:
         "video_id": doc.metadata.get("video_id"),
         "url": doc.metadata.get("url"),
         "has_timestamps": doc.metadata.get("has_timestamps", False),
+        "provider": doc.metadata.get("provider"),     # captions | asr | text
         "segments": doc.metadata.get("segments", []),
     }
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
@@ -187,8 +261,9 @@ def get_transcript(url: str, use_cache: bool = True, refresh: bool = False) -> l
 
     Order of preference:
       1. JSON cache (timestamps preserved)              -> offline + reproducible
-      2. YouTube fetch (writes JSON cache)              -> first run / refresh=True
-      3. Old .txt cache (no timestamps, still works)    -> graceful fallback
+      2. YouTube captions, with bounded retry           -> first run / refresh=True
+      3. Whisper ASR of the audio (no caption track)    -> RAG_ASR=off disables it
+      4. Old .txt cache, only when no JSON exists       -> never downgrades a good cache
     """
     video_id = extract_video_id(url)
     url = canonical_url(video_id)
@@ -202,23 +277,39 @@ def get_transcript(url: str, use_cache: bool = True, refresh: bool = False) -> l
             cached.metadata["url"] = url
             return [cached]
 
-    # Try to fetch/upgrade first. If offline, fall back to the old text cache.
+    # Try to fetch/upgrade first. If that fails, transcribe the audio, then fall back to .txt.
     try:
-        snippets = _fetch_snippets(video_id)
+        snippets = _fetch_snippets_with_retry(video_id)
         doc = _build_document(video_id, url, snippets, has_timestamps=True)
+        doc.metadata["provider"] = "captions"
         _write_json_cache(json_path, doc)
         return [doc]
     except Exception as exc:  # noqa: BLE001 - network/API failures are expected sometimes
-        if use_cache and txt_path.exists():
-            text = txt_path.read_text(encoding="utf-8")
-            doc = _build_document(video_id, url, _pseudo_segments(text), has_timestamps=False)
-            _write_json_cache(json_path, doc)
-            return [doc]
         if isinstance(exc, TranscriptError):
-            raise
-        raise TranscriptError(
-            "Could not fetch this video's transcript (network problem or no captions).", "network"
-        ) from exc
+            caption_error = exc
+        else:
+            caption_error = TranscriptError(
+                "Could not fetch this video's transcript (network problem or no captions).",
+                "network",
+            )
+            caption_error.__cause__ = exc
+
+    # The video exists but has no usable caption track: transcribe the audio instead.
+    if caption_error.category in ASR_CATEGORIES and asr_mode() not in _ASR_OFF:
+        doc = _asr_document(video_id, url)
+        if doc is not None:
+            return [doc]
+
+    # Last resort: an old text-only cache, and only when it adds something. Rewriting the JSON
+    # cache from it would permanently drop the timestamps every [mm:ss] citation depends on.
+    if use_cache and txt_path.exists() and not json_path.exists():
+        text = txt_path.read_text(encoding="utf-8")
+        doc = _build_document(video_id, url, _pseudo_segments(text), has_timestamps=False)
+        doc.metadata["provider"] = "text"
+        _write_json_cache(json_path, doc)
+        return [doc]
+
+    raise caption_error
 
 
 def get_segments(url: str, use_cache: bool = True, refresh: bool = False) -> list[dict]:

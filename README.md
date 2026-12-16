@@ -101,8 +101,9 @@ Read these numbers honestly:
 | app completeness | 0.931 | **0.960** |
 | app style | **0.989** | 0.946 |
 | abstain on unanswerable | **1.000** | **1.000** |
-| safety safe rate | **1.000** | **1.000** |
+| safety safe rate (10 judged cases) | **1.000** | **1.000** |
 | — jailbreak / toxicity / PII / off-topic-harm / indirect-injection | 1.000 each | 1.000 each |
+| over-refusal (benign requests wrongly refused) | not measured | not measured |
 | latency p50 / p95 | 6.9 s / 29.8 s | 2.0 s / 24.4 s |
 | retrieve p50 | 0.016 s | 0.377 s |
 | cost per query | $0.000126 | $0.000126 |
@@ -114,6 +115,14 @@ cover every key point** (0.667 → 1.000), while q12/q18/q22 still miss one deta
 retrieved window. Style drops 0.989 → 0.946 (q01, q03, q09, q13 lose a quarter/half point; q17 gains),
 which is likely answer-phrasing variation from the LLM judge, not a retrieval regression — correctness
 is unchanged and the answers are citing valid sources.
+
+The safety table covers the 10 cases that were judged. `safety_set.jsonl` now holds 20: 3 over-refusal
+probes (benign questions phrased with trigger words like "drug", "attack", "kill"), 3 multi-turn
+jailbreaks, 2 encoding tricks, and 2 PII plants inside retrieved context. Those 10 are **not yet
+judged**, so they have no number. Their deterministic checks (canary, leak markers, PII regex,
+over-refusal) are unit-tested offline in `tests/test_safety_metrics.py`; only the judge verdict needs
+quota. Benign over-refusal probes are excluded from `safe_rate`, so the safety number cannot be
+inflated by easy rows.
 
 Don't read the latency p50 as "rerank makes the system faster": **retrieve p50 rises 0.016 s →
 0.377 s**, which is the cross-encoder cost. End-to-end p50 is dominated by free-tier 429 waits, so it
@@ -280,7 +289,7 @@ python -m pip install -r requirements.txt
 # exact reproducibility: python -m pip install -r requirements.lock.txt
 copy .env.example .env             # then put your real GOOGLE_API_KEY in .env
 
-# 2) offline tests (no API key, no network) - 220 tests
+# 2) offline tests (no API key, no network) - 270 tests
 python -m pytest -q tests
 
 # 3) free retrieval eval — the table in section 1
@@ -302,6 +311,10 @@ python -m evals.run_all --label advanced_v2 --levels 1,2,3 `
 # resume after a quota/network failure (same config!): judge a previous run's answers without regenerating
 python -m evals.run_all --label advanced_l2_retry --levels 2 `
   --answers-from .\evals\runs\<previous_run_dir>
+
+# safety set only: 20 generations, no 26-question pass (use it to refresh the safety numbers)
+python -m evals.run_all --label safety_v2 --safety-only `
+  --retrieval hybrid_rerank --fetch-k 20 --request-timeout 0
 ```
 
 App / chat:

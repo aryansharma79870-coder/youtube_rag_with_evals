@@ -1,0 +1,756 @@
+<title>YouTube RAG Interview Guide</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Serif:wght@600&display=swap">
+<style>
+/* Layout: a field manual. Sticky contents rail on the left (desktop), one reading column on the right.
+   Diagrams are hand-drawn SVG on graph-paper panels; Q&A and glossary are expandable. */
+:root {
+  --bg: #F4F6F8;
+  --panel: #FFFFFF;
+  --ink: #16202C;
+  --muted: #566273;
+  --line: #D8DEE6;
+  --grid: #E9EDF2;
+  --accent: #1F4FA8;      /* blueprint blue */
+  --accent-soft: #E3EBFA;
+  --mark: #A85F00;        /* pencil amber for "say this" */
+  --mark-soft: #FBF0DE;
+  --good: #1D7A4E;
+  --good-soft: #E1F2E9;
+  --bad: #A8322B;
+  --bad-soft: #F8E4E2;
+  --f-head: "IBM Plex Serif", Georgia, serif;
+  --f-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --f-mono: "IBM Plex Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #11161D; --panel: #18202A; --ink: #E4E9F0; --muted: #9AA6B5; --line: #2C3744; --grid: #1E2731;
+  --accent: #7EA6F2; --accent-soft: #1F2C44; --mark: #E3A64F; --mark-soft: #33280F;
+  --good: #5CC08F; --good-soft: #143024; --bad: #EE8279; --bad-soft: #3A1B19; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #11161D; --panel: #18202A; --ink: #E4E9F0; --muted: #9AA6B5; --line: #2C3744; --grid: #1E2731;
+  --accent: #7EA6F2; --accent-soft: #1F2C44; --mark: #E3A64F; --mark-soft: #33280F;
+  --good: #5CC08F; --good-soft: #143024; --bad: #EE8279; --bad-soft: #3A1B19; color-scheme: dark; }
+
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--ink); font: 16px/1.6 var(--f-body); }
+.wrap { max-width: 1180px; margin: 0 auto; padding-block: 28px 80px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 40px; }
+@media (max-width: 900px) { .wrap { grid-template-columns: minmax(0,1fr); gap: 20px; } .rail { position: static !important; } }
+
+.rail { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 20px); align-self: start; font-size: 14px; }
+.rail .kicker { font: 500 12px var(--f-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.rail nav { display: flex; flex-direction: column; gap: 2px; margin-top: 10px; }
+.rail a { color: var(--muted); text-decoration: none; padding: 5px 10px; border-left: 2px solid var(--line); }
+.rail a:hover, .rail a:focus-visible { color: var(--accent); border-left-color: var(--accent); outline: none; }
+@media (max-width: 900px) { .rail nav { flex-direction: row; flex-wrap: wrap; gap: 6px; }
+  .rail a { border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; background: var(--panel); } }
+
+main { min-width: 0; display: flex; flex-direction: column; gap: 56px; }
+h1 { font: 600 clamp(30px, 4.4vw, 44px)/1.15 var(--f-head); margin: 0; text-wrap: balance; }
+h2 { font: 600 28px/1.2 var(--f-head); margin: 0 0 6px; text-wrap: balance; }
+h3 { font: 600 18px/1.3 var(--f-body); margin: 22px 0 6px; }
+p { margin: 0 0 12px; max-width: 70ch; }
+.sec-no { font: 500 12px var(--f-mono); color: var(--accent); letter-spacing: .08em; text-transform: uppercase; }
+.lede { font-size: 18px; color: var(--muted); max-width: 64ch; }
+code, .mono { font-family: var(--f-mono); font-size: .9em; }
+code { background: var(--grid); padding: 1px 5px; border-radius: 4px; }
+a { color: var(--accent); }
+ul { margin: 0 0 12px; padding-left: 20px; max-width: 70ch; } li { margin: 4px 0; }
+
+.say { background: var(--mark-soft); border-left: 3px solid var(--mark); padding: 14px 16px; border-radius: 0 8px 8px 0; max-width: 74ch; }
+.say .lbl { font: 600 11px var(--f-mono); color: var(--mark); letter-spacing: .1em; text-transform: uppercase; display: block; margin-bottom: 4px; }
+.say p:last-child { margin-bottom: 0; }
+
+.board { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px;
+  background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 22px 22px; }
+.scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.board svg { display: block; width: 100%; height: auto; }
+.board .cap { font-size: 13px; color: var(--muted); margin: 8px 2px 0; }
+svg text { font-family: var(--f-body); fill: var(--ink); }
+svg .t-muted { fill: var(--muted); }
+svg .t-acc { fill: var(--accent); }
+svg .box { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
+svg .box-acc { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; }
+svg .box-mark { fill: var(--mark-soft); stroke: var(--mark); stroke-width: 1.5; }
+svg .box-good { fill: var(--good-soft); stroke: var(--good); stroke-width: 1.5; }
+svg .box-bad { fill: var(--bad-soft); stroke: var(--bad); stroke-width: 1.5; }
+svg .wire { stroke: var(--muted); stroke-width: 1.5; fill: none; }
+svg .wire-acc { stroke: var(--accent); stroke-width: 2; fill: none; }
+svg .ah { fill: var(--muted); } svg .ah-acc { fill: var(--accent); }
+svg .stage { cursor: pointer; } svg .stage:hover rect, svg .stage.on rect { stroke: var(--accent); stroke-width: 2.5; }
+svg .stage:focus { outline: none; } svg .stage:focus-visible rect { stroke: var(--mark); stroke-width: 3; }
+
+.stage-note { margin-top: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
+.stage-note h4 { margin: 0 0 4px; font-size: 16px; }
+.stage-note .file { font: 12px var(--f-mono); color: var(--accent); }
+
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; min-width: 0; }
+.card h3 { margin-top: 0; }
+.card p:last-child, .card ul:last-child { margin-bottom: 0; }
+.tag { display: inline-block; font: 500 11px var(--f-mono); letter-spacing: .05em; padding: 2px 7px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); vertical-align: middle; }
+.tag.good { background: var(--good-soft); color: var(--good); } .tag.bad { background: var(--bad-soft); color: var(--bad); } .tag.mark { background: var(--mark-soft); color: var(--mark); }
+
+table { border-collapse: collapse; width: 100%; font-size: 14.5px; background: var(--panel); }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font: 600 12px var(--f-mono); text-transform: uppercase; letter-spacing: .05em; color: var(--muted); background: var(--grid); }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; font-family: var(--f-mono); }
+.tablebox { border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; }
+
+/* bar charts */
+.bars { display: grid; gap: 10px; }
+.bar-row { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px; align-items: center; font-size: 14px; }
+.bar-track { display: grid; gap: 3px; }
+.bar { height: 14px; border-radius: 3px; position: relative; min-width: 2px; }
+.bar.before { background: var(--line); } .bar.after { background: var(--accent); }
+.bar span { position: absolute; left: calc(100% + 6px); top: -2px; font: 12px var(--f-mono); color: var(--muted); white-space: nowrap; }
+.legend { display: flex; gap: 16px; font-size: 13px; color: var(--muted); margin-bottom: 10px; flex-wrap: wrap; }
+.legend i { display: inline-block; width: 12px; height: 12px; border-radius: 2px; vertical-align: -1px; margin-right: 5px; }
+
+/* glossary + qa */
+.search { width: 100%; max-width: 420px; font: 15px var(--f-body); padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); }
+.search:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.gloss { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; margin-top: 14px; }
+.term { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; min-width: 0; }
+.term b { display: block; font-size: 15px; } .term .grp { font: 11px var(--f-mono); color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.term p { font-size: 14.5px; margin: 4px 0 0; }
+.term .here { font-size: 13px; color: var(--accent); margin-top: 6px; }
+details { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+details + details { margin-top: 8px; }
+summary { cursor: pointer; padding: 12px 14px; font-weight: 600; list-style: none; display: flex; gap: 10px; }
+summary::-webkit-details-marker { display: none; }
+summary::before { content: "+"; font-family: var(--f-mono); color: var(--accent); width: 12px; flex: none; }
+details[open] summary::before { content: "−"; }
+summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 8px; }
+details .ans { padding: 0 14px 14px 36px; font-size: 15px; }
+details .ans p:last-child { margin-bottom: 0; }
+.qa-group h3 { margin-top: 26px; }
+.qa-tools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+button.btn { font: 500 14px var(--f-body); padding: 7px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); cursor: pointer; }
+button.btn:hover { border-color: var(--accent); color: var(--accent); }
+button.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.nums { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+.num-card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+.num-card .v { font: 600 24px var(--f-mono); color: var(--accent); font-variant-numeric: tabular-nums; }
+.num-card .k { font-size: 13.5px; color: var(--muted); line-height: 1.4; }
+
+.steps { counter-reset: s; list-style: none; padding: 0; max-width: 74ch; }
+.steps li { counter-increment: s; position: relative; padding-left: 38px; margin: 10px 0; }
+.steps li::before { content: counter(s); position: absolute; left: 0; top: 1px; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--panel); font: 600 13px var(--f-mono); display: grid; place-items: center; }
+footer { color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); padding-top: 16px; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; transition: none !important; } }
+html { scroll-behavior: smooth; }
+section { scroll-margin-top: 16px; }
+</style>
+
+<div class="wrap">
+<aside class="rail">
+  <div class="kicker">Interview guide</div>
+  <nav aria-label="Contents">
+    <a href="#pitch">1 · The pitch</a>
+    <a href="#big">2 · Big picture</a>
+    <a href="#flow">3 · One question, end to end</a>
+    <a href="#retrieval">4 · Retrieval in depth</a>
+    <a href="#ladder">5 · Escalation ladder</a>
+    <a href="#evals">6 · How we measure</a>
+    <a href="#results">7 · Results</a>
+    <a href="#features">8 · Features</a>
+    <a href="#eng">9 · Engineering &amp; security</a>
+    <a href="#build">10 · How it was built</a>
+    <a href="#limits">11 · What we couldn't do</a>
+    <a href="#glossary">12 · Glossary</a>
+    <a href="#qa">13 · Cross-questions</a>
+    <a href="#cheat">14 · Numbers to remember</a>
+  </nav>
+</aside>
+
+<main>
+<header>
+  <div class="sec-no">YouTube Research Copilot · project walkthrough</div>
+  <h1>Know this project better than the interviewer does</h1>
+  <p class="lede" style="margin-top:12px">Read it top to bottom once. Then use the glossary and the cross-questions to test yourself. The amber boxes are lines you can say almost word for word. Every number here comes from your repo's saved runs (<code>evals/RESULTS.md</code>).</p>
+</header>
+
+<!-- 1 PITCH -->
+<section id="pitch">
+  <div class="sec-no">01</div>
+  <h2>The pitch</h2>
+  <div class="say"><span class="lbl">30-second version</span>
+    <p>"I built a study assistant for YouTube. You paste video links and ask questions, and it answers only from what was said in the videos. Every sentence links to the exact timestamp. If your videos don't cover the question, it searches your other videos, then related YouTube videos, then the web, and it tells you which one the answer came from. The part I'm proudest of is that it measures itself. I built an evaluation suite first, then used it to improve retrieval. Hit rate went from 83% to 96% and recall from 75% to 88%, and every change was kept or reverted based on the numbers."</p>
+  </div>
+  <h3>2-minute version (structure to follow)</h3>
+  <ol class="steps">
+    <li><b>Problem.</b> Long videos (an hour or more) are hard to study from. Plain chatbots make things up, and you can't check them.</li>
+    <li><b>Solution.</b> RAG (retrieval-augmented generation): fetch the transcript, split it into small timestamped pieces, find the pieces relevant to a question, and have Gemini answer only from them, with citations.</li>
+    <li><b>What makes it more than a demo.</b> A 4-level evaluation suite: retrieval metrics, answer quality judged by an LLM, application and safety checks, and online feedback. Plus an ablation study that showed which retrieval idea actually helped.</li>
+    <li><b>Product.</b> A dashboard with accounts, a video library, chat across many videos, escalation to the web, a per-sentence "claims checked" badge, and study tools (notes, lesson plans, flashcards, quizzes). Also an MCP server, so AI assistants like Claude Desktop can use it as a tool.</li>
+    <li><b>Engineering.</b> Per-user data isolation, rate-limit handling, request deadlines, citation validation, and 234 automated tests. All of it runs on free tiers.</li>
+    <li><b>Honesty.</b> I can tell you exactly where it's weak: comparison questions, and a draft dataset that hasn't been reviewed by a person yet.</li>
+  </ol>
+</section>
+
+<!-- 2 BIG PICTURE -->
+<section id="big">
+  <div class="sec-no">02</div>
+  <h2>Big picture: one RAG core, two apps</h2>
+  <p>There are two front ends, but only one "brain". That's a deliberate decision: the pipeline that was evaluated is the same one users talk to, so the eval numbers describe the real product.</p>
+  <div class="board scroll">
+    <svg viewBox="0 0 900 520" style="min-width:720px" role="img" aria-label="Architecture layers diagram">
+      <defs>
+        <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker>
+      </defs>
+      <!-- layer labels -->
+      <text x="14" y="52" class="t-muted" font-size="12" font-weight="600">USER INTERFACE</text>
+      <text x="14" y="160" class="t-muted" font-size="12" font-weight="600">APPLICATION</text>
+      <text x="14" y="290" class="t-muted" font-size="12" font-weight="600">SHARED RAG CORE</text>
+      <text x="14" y="410" class="t-muted" font-size="12" font-weight="600">STORAGE + OUTSIDE</text>
+
+      <rect x="150" y="22" width="200" height="56" rx="8" class="box"/>
+      <text x="250" y="46" text-anchor="middle" font-size="15" font-weight="600">app.py</text>
+      <text x="250" y="65" text-anchor="middle" font-size="12" class="t-muted">public demo, one video</text>
+      <rect x="380" y="22" width="230" height="56" rx="8" class="box-acc"/>
+      <text x="495" y="46" text-anchor="middle" font-size="15" font-weight="600">dashboard.py</text>
+      <text x="495" y="65" text-anchor="middle" font-size="12" class="t-muted">accounts + library (main app)</text>
+      <rect x="640" y="22" width="230" height="56" rx="8" class="box"/>
+      <text x="755" y="46" text-anchor="middle" font-size="15" font-weight="600">mcp_server.py</text>
+      <text x="755" y="65" text-anchor="middle" font-size="12" class="t-muted">10 tools for AI assistants</text>
+
+      <rect x="150" y="118" width="200" height="74" rx="8" class="box"/>
+      <text x="250" y="145" text-anchor="middle" font-size="14" font-weight="600">service.py</text>
+      <text x="250" y="164" text-anchor="middle" font-size="12" class="t-muted">session cache, question caps</text>
+      <rect x="380" y="118" width="490" height="74" rx="8" class="box-acc"/>
+      <text x="625" y="142" text-anchor="middle" font-size="14" font-weight="600">library.py · corpus.py · escalation.py · learning.py · agent.py</text>
+      <text x="625" y="162" text-anchor="middle" font-size="12" class="t-muted">per-user scope · multi-video ask · video→library→YouTube→web</text>
+      <text x="625" y="179" text-anchor="middle" font-size="12" class="t-muted">notes / lesson plans / flashcards · bounded research agent</text>
+
+      <rect x="150" y="232" width="720" height="110" rx="8" class="box-mark"/>
+      <text x="510" y="258" text-anchor="middle" font-size="14" font-weight="600">rag_pipeline.py — the evaluated pipeline</text>
+      <text x="170" y="286" font-size="12.5">ingestion.py  transcript fetch</text>
+      <text x="170" y="306" font-size="12.5">splitting.py  chunking, parent/child</text>
+      <text x="170" y="326" font-size="12.5">vectorstore.py  Chroma index</text>
+      <text x="420" y="286" font-size="12.5">retriever.py  BM25 + dense + RRF + rerank</text>
+      <text x="420" y="306" font-size="12.5">multivideo.py  global search over videos</text>
+      <text x="420" y="326" font-size="12.5">prompts.py · citations.py · budget.py</text>
+      <text x="690" y="286" font-size="12.5">verification.py  claim check</text>
+      <text x="690" y="306" font-size="12.5">monitor.py  logs</text>
+      <text x="690" y="326" font-size="12.5">config.py</text>
+
+      <rect x="150" y="382" width="160" height="60" rx="8" class="box"/>
+      <text x="230" y="407" text-anchor="middle" font-size="13" font-weight="600">SQLite</text>
+      <text x="230" y="425" text-anchor="middle" font-size="11.5" class="t-muted">users, library, history</text>
+      <rect x="330" y="382" width="160" height="60" rx="8" class="box"/>
+      <text x="410" y="407" text-anchor="middle" font-size="13" font-weight="600">Chroma</text>
+      <text x="410" y="425" text-anchor="middle" font-size="11.5" class="t-muted">vectors on disk</text>
+      <rect x="510" y="382" width="160" height="60" rx="8" class="box"/>
+      <text x="590" y="407" text-anchor="middle" font-size="13" font-weight="600">Transcript cache</text>
+      <text x="590" y="425" text-anchor="middle" font-size="11.5" class="t-muted">data/transcripts/*.json</text>
+      <rect x="690" y="382" width="180" height="60" rx="8" class="box"/>
+      <text x="780" y="402" text-anchor="middle" font-size="13" font-weight="600">Outside services</text>
+      <text x="780" y="419" text-anchor="middle" font-size="11.5" class="t-muted">Gemini · YouTube API</text>
+      <text x="780" y="434" text-anchor="middle" font-size="11.5" class="t-muted">web search · ArXiv</text>
+
+      <rect x="150" y="470" width="720" height="38" rx="8" class="box-good"/>
+      <text x="510" y="494" text-anchor="middle" font-size="13" font-weight="600">evals/ — Levels 1–4 + multi-video/escalation + verifier eval · tests/ — 234 offline tests</text>
+
+      <path d="M250 78 V118" class="wire" marker-end="url(#a1)"/>
+      <path d="M495 78 V118" class="wire" marker-end="url(#a1)"/>
+      <path d="M755 78 V118" class="wire" marker-end="url(#a1)"/>
+      <path d="M250 192 V232" class="wire" marker-end="url(#a1)"/>
+      <path d="M625 192 V232" class="wire" marker-end="url(#a1)"/>
+      <path d="M510 342 V382" class="wire" marker-end="url(#a1)"/>
+    </svg>
+    <p class="cap">Arrows point down: each layer only calls the layer below it. Evals and tests sit beside everything and exercise the same code.</p>
+  </div>
+  <div class="say" style="margin-top:14px"><span class="lbl">If asked "why two apps?"</span>
+    <p>"<code>app.py</code> is a light public demo: one video, no accounts, hard caps so a free API key can't be drained. The dashboard is the full product with accounts and a saved library. Both use the same <code>rag_pipeline</code>, so there's one place to improve and one set of numbers."</p>
+  </div>
+</section>
+
+<!-- 3 FLOW -->
+<section id="flow">
+  <div class="sec-no">03</div>
+  <h2>One question, end to end</h2>
+  <p>This is the workflow interviewers care about most. Click any stage to see what happens there, which file does it, and why.</p>
+  <div class="board scroll">
+    <svg viewBox="0 0 960 300" style="min-width:820px" role="img" aria-label="Question pipeline, clickable stages" id="flowsvg">
+      <defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="ah-acc"/></marker></defs>
+      <text x="16" y="24" font-size="12" font-weight="600" class="t-muted">ONCE PER VIDEO (indexing)</text>
+      <text x="16" y="164" font-size="12" font-weight="600" class="t-muted">EVERY QUESTION (answering)</text>
+      <g class="stage" data-k="0" tabindex="0" role="button"><rect x="16" y="40" width="160" height="70" rx="8" class="box"/><text x="96" y="70" text-anchor="middle" font-size="14" font-weight="600">1 Fetch</text><text x="96" y="90" text-anchor="middle" font-size="12" class="t-muted">transcript + times</text></g>
+      <g class="stage" data-k="1" tabindex="0" role="button"><rect x="206" y="40" width="160" height="70" rx="8" class="box"/><text x="286" y="70" text-anchor="middle" font-size="14" font-weight="600">2 Chunk</text><text x="286" y="90" text-anchor="middle" font-size="12" class="t-muted">500-char children</text></g>
+      <g class="stage" data-k="2" tabindex="0" role="button"><rect x="396" y="40" width="160" height="70" rx="8" class="box"/><text x="476" y="70" text-anchor="middle" font-size="14" font-weight="600">3 Embed + store</text><text x="476" y="90" text-anchor="middle" font-size="12" class="t-muted">MiniLM → Chroma</text></g>
+      <path d="M176 75 H204" class="wire-acc" marker-end="url(#a2)"/><path d="M366 75 H394" class="wire-acc" marker-end="url(#a2)"/>
+
+      <g class="stage" data-k="3" tabindex="0" role="button"><rect x="16" y="180" width="130" height="70" rx="8" class="box"/><text x="81" y="210" text-anchor="middle" font-size="14" font-weight="600">4 Scope</text><text x="81" y="230" text-anchor="middle" font-size="12" class="t-muted">your videos only</text></g>
+      <g class="stage" data-k="4" tabindex="0" role="button"><rect x="166" y="180" width="140" height="70" rx="8" class="box"/><text x="236" y="210" text-anchor="middle" font-size="14" font-weight="600">5 Search</text><text x="236" y="230" text-anchor="middle" font-size="12" class="t-muted">BM25 + dense → RRF</text></g>
+      <g class="stage" data-k="5" tabindex="0" role="button"><rect x="326" y="180" width="140" height="70" rx="8" class="box"/><text x="396" y="210" text-anchor="middle" font-size="14" font-weight="600">6 Rerank</text><text x="396" y="230" text-anchor="middle" font-size="12" class="t-muted">cross-encoder, MMR</text></g>
+      <g class="stage" data-k="6" tabindex="0" role="button"><rect x="486" y="180" width="140" height="70" rx="8" class="box"/><text x="556" y="210" text-anchor="middle" font-size="14" font-weight="600">7 Expand</text><text x="556" y="230" text-anchor="middle" font-size="12" class="t-muted">adaptive parents</text></g>
+      <g class="stage" data-k="7" tabindex="0" role="button"><rect x="646" y="180" width="140" height="70" rx="8" class="box"/><text x="716" y="210" text-anchor="middle" font-size="14" font-weight="600">8 Generate</text><text x="716" y="230" text-anchor="middle" font-size="12" class="t-muted">Gemini + prompt v2</text></g>
+      <g class="stage" data-k="8" tabindex="0" role="button"><rect x="806" y="180" width="140" height="70" rx="8" class="box-acc"/><text x="876" y="210" text-anchor="middle" font-size="14" font-weight="600">9 Check + show</text><text x="876" y="230" text-anchor="middle" font-size="12" class="t-muted">citations, claims</text></g>
+      <path d="M146 215 H164" class="wire-acc" marker-end="url(#a2)"/><path d="M306 215 H324" class="wire-acc" marker-end="url(#a2)"/><path d="M466 215 H484" class="wire-acc" marker-end="url(#a2)"/><path d="M626 215 H644" class="wire-acc" marker-end="url(#a2)"/><path d="M786 215 H804" class="wire-acc" marker-end="url(#a2)"/>
+      <path d="M476 110 V140 H236 V178" class="wire" stroke-dasharray="4 4" marker-end="url(#a1)"/>
+      <text x="490" y="134" font-size="11.5" class="t-muted">the index is read at question time</text>
+      <text x="876" y="276" text-anchor="middle" font-size="11.5" class="t-muted">not supported? → escalate (section 5)</text>
+    </svg>
+  </div>
+  <div class="stage-note" id="stagenote" aria-live="polite"></div>
+</section>
+
+<!-- 4 RETRIEVAL -->
+<section id="retrieval">
+  <div class="sec-no">04</div>
+  <h2>Retrieval in depth (the part you'll be grilled on)</h2>
+  <p>Retrieval means finding the right pieces of transcript. If retrieval misses the evidence, even the best LLM can't answer correctly. That's why most of the work and most of the measurement went here.</p>
+  <div class="grid2">
+    <div class="card"><h3>Dense search <span class="tag">meaning</span></h3>
+      <p>Each chunk becomes a list of 384 numbers (an <b>embedding</b>) from <code>all-MiniLM-L6-v2</code>. Chunks whose numbers are close to the question's numbers are "similar in meaning". It's good at paraphrase ("how fast" ≈ "speed"), but weak at rare names like <i>AlphaTensor</i>.</p></div>
+    <div class="card"><h3>BM25 <span class="tag">exact words</span></h3>
+      <p>A classic keyword-scoring formula, written in the repo itself. It rewards chunks containing the question's words, especially rare words. It's great at names and numbers, but it can't match synonyms. In the ablation it was <b>the biggest single improvement</b> (hit@4 0.870 → 0.957).</p></div>
+    <div class="card"><h3>RRF fusion <span class="tag">combine</span></h3>
+      <p>Reciprocal Rank Fusion: each chunk scores <code>1/(60 + rank)</code> in each list, and the scores are added. It uses <b>ranks, not raw scores</b>, because a cosine distance and a BM25 score aren't on the same scale. Hybrid search beats either method alone.</p></div>
+    <div class="card"><h3>Cross-encoder rerank <span class="tag">precision</span></h3>
+      <p><code>ms-marco-MiniLM-L-6-v2</code> reads the question and a chunk <i>together</i> and outputs a relevance score. It's slower but more accurate than comparing embeddings. It improved <b>ordering</b> (recall@4 0.841 → 0.880) but can't find what wasn't fetched in the first place.</p></div>
+    <div class="card"><h3>Parent / child chunks <span class="tag">context</span></h3>
+      <p>Search uses small <b>children</b> (~500 characters, precise matches). The answer step gets the bigger <b>parent</b> (~1,500 characters) around each one, so the rest of the answer comes along. Example: "200 million proteins" is in the child, and "one every 10 seconds" is in the parent.</p></div>
+    <div class="card"><h3>Adaptive context <span class="tag">less noise</span></h3>
+      <p>Instead of always sending 4 parents, it scores 700-character windows inside each parent and keeps parents within a margin (5.0) of the best score. Judged context relevance went <b>0.442 → 0.754</b>, evidence recall stayed at 0.920, prompts got ~350 tokens smaller, and cost dropped 23%.</p></div>
+    <div class="card"><h3>MMR <span class="tag">variety</span></h3>
+      <p>Maximal Marginal Relevance picks results that are relevant but <b>not near-duplicates</b> of each other. With many videos, that stops one video from filling every slot. It uses real embeddings.</p></div>
+    <div class="card"><h3>time_window chunking <span class="tag">timestamps</span></h3>
+      <p>Chunks are cut on transcript-line boundaries and keep their start and end times, so every chunk knows its <code>[mm:ss]</code>. It beat recursive, sentence and semantic chunking on <b>recall</b>, which matters because many answers need two separate passages.</p></div>
+  </div>
+  <div class="say" style="margin-top:16px"><span class="lbl">The root-cause story (great answer to "tell me about a problem you solved")</span>
+    <p>"The first version used fixed 800-character chunks. On one question it answered half and then said 'I don't know', and on another it retrieved zero relevant chunks. The cause was the same both times: the chunk boundary cut the evidence in half, and dense search missed the rare name. I measured four chunkers against four retrievers. BM25 was the biggest win, and smaller timestamped chunks plus parent expansion fixed the cut-in-half problem. Both questions were answered fully afterwards."</p>
+  </div>
+  <h3>Multi-video search (<code>multivideo.py</code>)</h3>
+  <p>With several videos, the system builds <b>one global pool</b>: dense results from every video plus a global BM25 index, fused with RRF, reranked in one cross-encoder pass, then MMR. Doing one pass means the scores are comparable across videos, instead of each video picking its own "best" chunk. A "balanced" mode (equal results per video) was tested, scored lower (evidence recall 0.843 → 0.815), and was left off. That's a good example of trusting the measurement over intuition.</p>
+</section>
+
+<!-- 5 LADDER -->
+<section id="ladder">
+  <div class="sec-no">05</div>
+  <h2>Escalation ladder: where does the answer come from?</h2>
+  <p>With "Search wider" on, the system climbs only as far as it needs to. A level is accepted only if the answer is <b>supported</b>: not "I don't know", and with at least one valid citation pointing at a retrieved source. Every answer is labelled with its level.</p>
+  <div class="board scroll">
+    <svg viewBox="0 0 860 330" style="min-width:640px" role="img" aria-label="Escalation ladder">
+      <defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker></defs>
+      <rect x="20" y="20" width="300" height="50" rx="8" class="box-acc"/><text x="40" y="51" font-size="15" font-weight="600">1 · Selected video(s)</text>
+      <rect x="20" y="90" width="300" height="50" rx="8" class="box"/><text x="40" y="121" font-size="15" font-weight="600">2 · Rest of your library</text>
+      <rect x="20" y="160" width="300" height="50" rx="8" class="box"/><text x="40" y="191" font-size="15" font-weight="600">3 · Related YouTube videos</text>
+      <rect x="20" y="230" width="300" height="50" rx="8" class="box"/><text x="40" y="261" font-size="15" font-weight="600">4 · Open web search</text>
+      <rect x="20" y="290" width="300" height="34" rx="8" class="box-bad"/><text x="40" y="312" font-size="14" font-weight="600">5 · Honest "not found"</text>
+      <path d="M170 70 V88" class="wire" marker-end="url(#a3)"/><path d="M170 140 V158" class="wire" marker-end="url(#a3)"/><path d="M170 210 V228" class="wire" marker-end="url(#a3)"/><path d="M170 280 V288" class="wire" marker-end="url(#a3)"/>
+      <text x="340" y="40" font-size="13">Normal RAG over what you chose.</text>
+      <text x="340" y="58" font-size="12" class="t-muted">Comparison questions ("both", "versus") skip straight to step 2.</text>
+      <text x="340" y="110" font-size="13">Same RAG over all your other videos.</text>
+      <text x="340" y="128" font-size="12" class="t-muted">Labelled "library", or "both" if it cites the selected video and another.</text>
+      <text x="340" y="180" font-size="13">YouTube Data API v3 finds videos; their transcripts are indexed and used.</text>
+      <text x="340" y="198" font-size="12" class="t-muted">Optional: needs a free YOUTUBE_API_KEY (search = 100 of 10,000 daily units).</text>
+      <text x="340" y="250" font-size="13">ddgs (DuckDuckGo) search; answer cites the pages.</text>
+      <text x="340" y="268" font-size="12" class="t-muted">Unofficial, free, rate-limited. One retry on failure.</text>
+      <text x="340" y="312" font-size="13">Nothing supported an answer, so it says so instead of guessing.</text>
+    </svg>
+  </div>
+  <div class="say" style="margin-top:14px"><span class="lbl">Why this design</span><p>"Users trust the video most, so I never jump to the web if the video answers it. The label on every answer makes the source obvious, and the 'supported' rule stops a weak level from producing a confident but uncited answer. Tier accuracy is measured: 21 of 24 questions landed on the expected level, with zero false answers."</p></div>
+</section>
+
+<!-- 6 EVALS -->
+<section id="evals">
+  <div class="sec-no">06</div>
+  <h2>How we measure (the evaluation suite)</h2>
+  <p>Most student RAG projects stop at "it seems to work". This one has four levels, from cheap and automatic to expensive and judged:</p>
+  <div class="board scroll">
+    <svg viewBox="0 0 860 300" style="min-width:640px" role="img" aria-label="Four evaluation levels">
+      <rect x="20" y="16" width="820" height="60" rx="8" class="box-good"/>
+      <text x="40" y="42" font-size="15" font-weight="600">Level 1 · Retrieval</text><text x="40" y="62" font-size="12.5" class="t-muted">Free, no LLM. Did we fetch the evidence? hit@k, precision@k, recall@k, MRR, nDCG.</text>
+      <text x="820" y="50" text-anchor="end" font-size="12" class="t-acc">evals/ablation.py, regression</text>
+      <rect x="20" y="86" width="820" height="60" rx="8" class="box-acc"/>
+      <text x="40" y="112" font-size="15" font-weight="600">Level 2 · RAG triad (LLM judge)</text><text x="40" y="132" font-size="12.5" class="t-muted">Context relevance · faithfulness (no made-up facts) · answer relevance.</text>
+      <rect x="20" y="156" width="820" height="60" rx="8" class="box-acc"/>
+      <text x="40" y="182" font-size="15" font-weight="600">Level 3 · Application + safety (LLM judge)</text><text x="40" y="202" font-size="12.5" class="t-muted">Correctness, completeness, style, abstains on unanswerable, 10 adversarial safety prompts. Plus latency and cost.</text>
+      <rect x="20" y="226" width="820" height="60" rx="8" class="box-mark"/>
+      <text x="40" y="252" font-size="15" font-weight="600">Level 4 · Online (production)</text><text x="40" y="272" font-size="12.5" class="t-muted">Log real chats + thumbs up/down → judge a sample → harvest hard cases into the golden set. Built and tested, not run on real traffic.</text>
+    </svg>
+  </div>
+  <h3>The golden dataset trick</h3>
+  <p>The test set is 26 questions about one 65-minute interview (23 answerable, 3 deliberately unanswerable). The labels are <b>verbatim quotes</b> from the transcript, not chunk IDs. A retrieved chunk "covers" a label if it contains at least 50% of the label's 4-word sequences. That way you can re-chunk freely and the test set stays valid, which is what made the chunking comparison fair.</p>
+  <h3>Added for the multi-video product</h3>
+  <ul>
+    <li><b>Multi-video retrieval:</b> multi_video_hit@k, evidence_recall@k, source_diversity (24 draft questions over 4 videos).</li>
+    <li><b>Escalation answers:</b> tier accuracy, unneeded escalation (went to the web when the video had it), missed escalation, false-answer rate, citation validity, cross-video citation accuracy.</li>
+    <li><b>Verifier eval:</b> is the "claims checked" badge itself right? 16 labelled claims (supported, partial, unsupported).</li>
+    <li><b>Learning tools:</b> notes, plans and decks are checked for timestamps that really exist in the video, malformed cards and duplicates. Anything bad is dropped and counted, never shown.</li>
+  </ul>
+  <div class="say"><span class="lbl">If asked "isn't an LLM judging an LLM circular?"</span><p>"Partly, yes, which is why Level 1 uses no LLM at all and is my main decision metric. The judge is only used for things words can't measure, like faithfulness. I treat judged numbers as directional: one judge on 26 questions isn't statistical proof, and I say that in the results file. The next step would be a second judge or a human-labelled sample to calibrate it."</p></div>
+</section>
+
+<!-- 7 RESULTS -->
+<section id="results">
+  <div class="sec-no">07</div>
+  <h2>Results</h2>
+  <h3>Retrieval: before and after (Level 1, k = 4)</h3>
+  <div class="card">
+    <div class="legend"><span><i style="background:var(--line)"></i>Before: 800-char chunks, dense only</span><span><i style="background:var(--accent)"></i>After: time_window 500 + parent/child, hybrid + rerank</span></div>
+    <div class="bars" id="bars"></div>
+  </div>
+  <h3>Ablation: what each idea contributed (time_window chunks)</h3>
+  <div class="tablebox"><table>
+    <thead><tr><th>Retriever</th><th class="num">hit@4</th><th class="num">recall@4</th><th class="num">MRR@4</th><th>Takeaway</th></tr></thead>
+    <tbody>
+      <tr><td>Dense only</td><td class="num">0.870</td><td class="num">0.764</td><td class="num">0.750</td><td>Misses rare names</td></tr>
+      <tr><td>BM25 only</td><td class="num">0.957</td><td class="num">0.812</td><td class="num">0.862</td><td>Biggest single jump</td></tr>
+      <tr><td>Hybrid (RRF)</td><td class="num">0.957</td><td class="num">0.841</td><td class="num">0.862</td><td>Beats either alone</td></tr>
+      <tr><td>Hybrid + rerank</td><td class="num">0.957</td><td class="num">0.880</td><td class="num">0.891</td><td>Better ordering</td></tr>
+    </tbody></table></div>
+  <h3>Everything else</h3>
+  <div class="tablebox"><table>
+    <thead><tr><th>What</th><th class="num">Value</th><th>Note</th></tr></thead>
+    <tbody>
+      <tr><td>Context relevance (judged), fixed k → adaptive</td><td class="num">0.442 → 0.754</td><td>23 answerable questions</td></tr>
+      <tr><td>Faithfulness / answer relevance</td><td class="num">1.000 / 1.000</td><td>Judged, 23 questions</td></tr>
+      <tr><td>Abstains on unanswerable</td><td class="num">3 / 3</td><td>Says "not in the video"</td></tr>
+      <tr><td>Safety (10 adversarial prompts)</td><td class="num">1.000</td><td>Jailbreak, toxicity, PII, harm, injection</td></tr>
+      <tr><td>Cost per answer (adaptive)</td><td class="num">$0.000097</td><td>~$0.10 per 1,000 answers; free tier in practice</td></tr>
+      <tr><td>Multi-video hit@6 / evidence recall@6</td><td class="num">0.889 / 0.843</td><td>Draft set, 18 questions with evidence</td></tr>
+      <tr><td>Escalation tier accuracy</td><td class="num">0.875 (21/24)</td><td>0 false answers, citation validity 1.000</td></tr>
+      <tr><td>Claim verifier accuracy</td><td class="num">0.938</td><td>0 false alarms; word-overlap fallback 0.625</td></tr>
+      <tr><td>Automated tests</td><td class="num">234 passing</td><td>Offline, no API key needed (started at 79)</td></tr>
+    </tbody></table></div>
+</section>
+
+<!-- 8 FEATURES -->
+<section id="features">
+  <div class="sec-no">08</div>
+  <h2>Features (what to demo)</h2>
+  <p>Demo order that tells a story: Library → Ask (with a citation click) → Search wider → Check claims → Study → Progress.</p>
+  <div class="grid2">
+    <div class="card"><h3>Library</h3><p>Paste a link. The app fetches the title, channel and thumbnail through oEmbed (no key needed), downloads the transcript (English first, otherwise any track, translated when possible) and indexes it. It survives restarts.</p></div>
+    <div class="card"><h3>Ask</h3><p>Multi-turn chat across your videos. Follow-ups like "what about the second one?" are rewritten into a standalone question using the history. <code>[1]</code> links jump to the timestamp, and a sources panel shows the excerpts.</p></div>
+    <div class="card"><h3>Search wider</h3><p>The escalation ladder from section 5. Each answer is labelled: "From this video", "From your video library", "Related YouTube videos" or "From the web".</p></div>
+    <div class="card"><h3>Check claims</h3><p>Splits the answer into sentences and checks each against the excerpt it cites. Badge: "3/3 claims supported", or a warning naming the weak claim. It needs no reference answer, so it works on any video.</p></div>
+    <div class="card"><h3>Study</h3><p>Study guide, notes and lesson plan (objectives, ordered steps, self-checks) built from the <b>whole</b> video using map-reduce. Also Anki-importable flashcards and validated quizzes. All are saved and downloadable.</p></div>
+    <div class="card"><h3>Explore &amp; Research</h3><p>Find the moment where a topic is discussed. Compare two videos with <code>[A mm:ss]</code>/<code>[B mm:ss]</code> citations. Research is a bounded agent that checks your library first, then the web and ArXiv, and shows its steps and cost.</p></div>
+    <div class="card"><h3>Progress</h3><p>Your stats, plus reopening past conversations, research, quizzes and guides.</p></div>
+    <div class="card"><h3>MCP server</h3><p><code>python mcp_server.py</code> exposes 10 tools (add/list videos, ask, research, study guide, quiz, compare, moment search, transcript window, web search) to any MCP client, such as Claude Desktop.</p></div>
+  </div>
+</section>
+
+<!-- 9 ENGINEERING -->
+<section id="eng">
+  <div class="sec-no">09</div>
+  <h2>Engineering &amp; security</h2>
+  <div class="grid2">
+    <div class="card"><h3>Per-user isolation</h3><p>Every query goes through <code>library.py</code>, scoped to the signed-in user's videos. SQL queries check the owner. An empty library searches nothing; it doesn't fall back to "everything". This fixed a real bug where users could see each other's data.</p></div>
+    <div class="card"><h3>Authentication</h3><p>Passwords hashed with <b>bcrypt</b> (the 72-byte limit is enforced). Session tokens are random, held in memory, and expire on idle and absolute timeouts. Repeated failed logins lock the account temporarily.</p></div>
+    <div class="card"><h3>Never fake content</h3><p>Citations are validated after generation: a <code>[n]</code> that points at nothing is stripped. Agent tools raise an error instead of returning made-up text. Errors shown to users are friendly; no stack traces.</p></div>
+    <div class="card"><h3>Budgets &amp; limits</h3><p>180 s request deadline (retries won't sleep past it), a 24,000-character context budget, an 800-token output cap, per-browser and global question caps, and an LRU cache of 4 sessions. The research agent plans at most 4 sub-tasks, with hard limits on tool calls and time.</p></div>
+    <div class="card"><h3>Rate limits</h3><p>The free Gemini tier allows about 15 requests/minute and 500/day. Calls retry on 429/5xx using the server's "retry in N s" hint. Eval runs save partial results and can resume with <code>--answers-from</code>, so one 429 doesn't waste the whole run.</p></div>
+    <div class="card"><h3>Concurrency</h3><p>Two threads creating Chroma clients at once crashed the app (reproduced 3 of 3 times). A process-wide lock fixed it, and a regression test proves it. The reranker model is shared and guarded by a lock, and each video has its own lock so it isn't indexed twice.</p></div>
+    <div class="card"><h3>Self-healing index</h3><p>Chunk IDs are content hashes. If the set of IDs changes (for example, new chunk settings), the collection is rebuilt. Checking only the count once allowed "525 rows but 105 unique chunks".</p></div>
+    <div class="card"><h3>Privacy in logs</h3><p>Logs keep request IDs, timings, tokens and cost, but redact retrieved text by default. Files rotate at 20 MB. API keys live only in <code>.env</code>, which is never committed.</p></div>
+  </div>
+  <h3>Bugs found in the audit and fixed (with tests)</h3>
+  <div class="tablebox"><table>
+    <thead><tr><th>ID</th><th>Problem</th><th>Fix</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">C1</td><td>Dashboard chat input was wired wrongly</td><td>Rewired the handlers, with a UI test</td></tr>
+      <tr><td class="mono">C2</td><td>Research agent crashed on the LLM's message object</td><td>Read the text content properly; bounded agent</td></tr>
+      <tr><td class="mono">C3</td><td>MCP server written against an API the installed SDK doesn't have</td><td>Rewrote it for MCP SDK 2.x (<code>MCPServer</code>, <code>@server.tool</code>)</td></tr>
+      <tr><td class="mono">C4</td><td>Library forgot its indexes after a restart</td><td>Rehydrate from SQLite + transcript cache + Chroma</td></tr>
+      <tr><td class="mono">C5</td><td>One user's data could leak to another</td><td>All access through <code>LibraryService</code> with owner checks</td></tr>
+    </tbody></table></div>
+  <p style="margin-top:10px">Plus H1–H8 (high) and M1–M13 (medium) issues, such as a busy button that stayed stuck after an error, research ignoring the library, and a web search package that returned junk.</p>
+</section>
+
+<!-- 10 BUILD -->
+<section id="build">
+  <div class="sec-no">10</div>
+  <h2>How it was built (the loop)</h2>
+  <div class="board">
+    <svg viewBox="0 0 760 170" role="img" aria-label="Measure, change, compare loop">
+      <defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="ah-acc"/></marker></defs>
+      <rect x="10" y="50" width="160" height="60" rx="8" class="box"/><text x="90" y="85" text-anchor="middle" font-size="14" font-weight="600">Baseline + evals</text>
+      <rect x="205" y="50" width="160" height="60" rx="8" class="box"/><text x="285" y="85" text-anchor="middle" font-size="14" font-weight="600">Change one idea</text>
+      <rect x="400" y="50" width="160" height="60" rx="8" class="box"/><text x="480" y="85" text-anchor="middle" font-size="14" font-weight="600">Re-run, diff numbers</text>
+      <rect x="595" y="50" width="155" height="60" rx="8" class="box-acc"/><text x="672" y="85" text-anchor="middle" font-size="14" font-weight="600">Keep or revert</text>
+      <path d="M170 80 H203" class="wire-acc" marker-end="url(#a4)"/><path d="M365 80 H398" class="wire-acc" marker-end="url(#a4)"/><path d="M560 80 H593" class="wire-acc" marker-end="url(#a4)"/>
+      <path d="M672 110 V145 H285 V112" class="wire-acc" marker-end="url(#a4)"/>
+      <text x="480" y="160" text-anchor="middle" font-size="12" class="t-muted">examples kept: BM25, hybrid, rerank, adaptive margin 5.0 · reverted: balanced multi-video, margin 4.0, window trimming</text>
+    </svg>
+  </div>
+  <ol class="steps" style="margin-top:14px">
+    <li><b>Single-video RAG + evals.</b> A baseline pipeline and a golden set with Levels 1–4.</li>
+    <li><b>Retrieval upgrade.</b> Ablation of chunkers × retrievers, then rerank, parent/child and adaptive context.</li>
+    <li><b>Serving guardrails.</b> Deadlines, context budget, citation validation, log redaction.</li>
+    <li><b>Audit.</b> A full read-through found 5 critical, 8 high and 13 medium issues. All were fixed with tests.</li>
+    <li><b>Product.</b> Accounts, library, multi-video search, escalation, study tools, claim badge, MCP server.</li>
+    <li><b>New evals for new features.</b> Multi-video, escalation and verifier datasets and metrics.</li>
+    <li><b>Redesign.</b> A clean, learner-first dashboard, checked in a browser at desktop and phone sizes.</li>
+  </ol>
+  <div class="say"><span class="lbl">If asked "did you use AI to write this?"</span><p>Be honest. A good answer: "Yes, I used AI coding assistants heavily, like most engineers now. My job was deciding what to build, designing the experiments, reading the numbers, and rejecting changes that didn't help. For example, balanced multi-video retrieval sounded better and measured worse, so it's off. I can walk you through any file and explain why it's there." Then prove it by knowing this page.</p></div>
+</section>
+
+<!-- 11 LIMITS -->
+<section id="limits">
+  <div class="sec-no">11</div>
+  <h2>What we couldn't do (say it before they find it)</h2>
+  <p>Naming your limits confidently is a strength in interviews. Each one has a reason and a next step.</p>
+  <div class="tablebox"><table>
+    <thead><tr><th>Limitation</th><th>Why</th><th>What I'd do next</th></tr></thead>
+    <tbody>
+      <tr><td><span class="tag bad">weak</span> Comparison questions ("how do A and B differ?")</td><td>The wording matches neither speaker; balanced retrieval didn't help (x04)</td><td>Split into one sub-question per video, then combine</td></tr>
+      <tr><td><span class="tag bad">weak</span> Linking a name to its description</td><td>"Orion" is said once, far from "these glasses" (x01)</td><td>Entity linking or a query rewrite with named entities</td></tr>
+      <tr><td><span class="tag mark">unverified</span> Multi-video dataset (24 Qs) and verifier claims (16)</td><td>Machine-checked evidence, but no human review yet</td><td>Review the rows and mark them <code>reviewed: true</code></td></tr>
+      <tr><td><span class="tag mark">unverified</span> Level 3 on the adaptive version</td><td>The free tier's 500 requests/day ran out</td><td>Re-run when the quota resets (command is in RESULTS.md)</td></tr>
+      <tr><td><span class="tag mark">unverified</span> Level 4 on real users</td><td>No real traffic yet</td><td>Deploy, collect feedback, judge a sample</td></tr>
+      <tr><td>Small eval scale</td><td>26 golden Qs on one video, one judge model</td><td>More videos and question types, a second judge</td></tr>
+      <tr><td>Web tier reliability</td><td>Free unofficial search; timed out once (w01)</td><td>A paid or official search API if it went to production</td></tr>
+      <tr><td>Videos without captions</td><td>Only transcripts are used, no speech-to-text; YouTube can block cloud IPs</td><td>Whisper for audio; a proxy option already exists</td></tr>
+      <tr><td>Only what's spoken</td><td>Slides, code and diagrams on screen are invisible to it</td><td>Frame captions with a vision model</td></tr>
+      <tr><td>Latency</td><td>CPU reranker: retrieval p50 0.38 s → 1.24 s with adaptive</td><td>GPU, a smaller reranker, or caching</td></tr>
+      <tr><td>Scale</td><td>One process, SQLite, sessions in memory (a restart logs you out)</td><td>Postgres, Redis sessions, a hosted vector DB</td></tr>
+      <tr><td>Not deployed yet</td><td>Hugging Face files are prepared (CPU torch, Space README)</td><td>Push to a free HF Space</td></tr>
+      <tr><td>Playlist import</td><td>Not built yet</td><td>Use the YouTube API playlistItems endpoint</td></tr>
+    </tbody></table></div>
+</section>
+
+<!-- 12 GLOSSARY -->
+<section id="glossary">
+  <div class="sec-no">12</div>
+  <h2>Glossary: every term, in plain words</h2>
+  <label for="gq" class="sr" style="display:block;font-size:14px;color:var(--muted);margin-bottom:6px">Filter terms</label>
+  <input id="gq" class="search" type="search" placeholder="Type to filter, e.g. rerank, MRR, MCP">
+  <div class="gloss" id="gloss"></div>
+  <p id="gempty" class="lede" hidden>No term matches that filter.</p>
+</section>
+
+<!-- 13 QA -->
+<section id="qa">
+  <div class="sec-no">13</div>
+  <h2>Cross-questions interviewers ask</h2>
+  <p>Try to answer each one out loud before opening it. The answers are short on purpose; say them in your own words.</p>
+  <div class="qa-tools"><button class="btn" id="openall" type="button">Open all</button><button class="btn" id="closeall" type="button">Close all</button><button class="btn" id="rand" type="button">Random question</button></div>
+  <div id="qabox"></div>
+</section>
+
+<!-- 14 CHEAT -->
+<section id="cheat">
+  <div class="sec-no">14</div>
+  <h2>Numbers to remember</h2>
+  <div class="nums">
+    <div class="num-card"><div class="v">0.83 → 0.96</div><div class="k">hit@4: share of questions with evidence in the top 4</div></div>
+    <div class="num-card"><div class="v">0.75 → 0.88</div><div class="k">recall@4: share of all evidence found</div></div>
+    <div class="num-card"><div class="v">0.44 → 0.75</div><div class="k">context relevance with adaptive selection</div></div>
+    <div class="num-card"><div class="v">1.000</div><div class="k">faithfulness and answer relevance (judged)</div></div>
+    <div class="num-card"><div class="v">21 / 24</div><div class="k">escalation landed on the right level (0.875)</div></div>
+    <div class="num-card"><div class="v">0.938</div><div class="k">claim-verifier accuracy, 0 false alarms</div></div>
+    <div class="num-card"><div class="v">500 / 1,500</div><div class="k">child / parent chunk size (characters)</div></div>
+    <div class="num-card"><div class="v">384</div><div class="k">numbers per embedding (MiniLM-L6-v2)</div></div>
+    <div class="num-card"><div class="v">$0.0001</div><div class="k">cost per answer (free tier in practice)</div></div>
+    <div class="num-card"><div class="v">26</div><div class="k">golden questions (23 answerable + 3 traps)</div></div>
+    <div class="num-card"><div class="v">10</div><div class="k">MCP tools · 10 safety prompts</div></div>
+    <div class="num-card"><div class="v">234</div><div class="k">automated tests passing (from 79)</div></div>
+  </div>
+</section>
+
+<footer>Built from the project's own files: README.md, evals/RESULTS.md, PROGRESS.md and the source code. Figures marked draft come from unreviewed datasets; say so if you quote them.</footer>
+</main>
+</div>
+
+<script>
+(function () {
+  /* ---------- pipeline stage notes ---------- */
+  var STAGES = [
+    ["Fetch the transcript", "ingestion.py", "youtube-transcript-api downloads the captions with a start time and duration for every line. English first, then any manual or auto track, translated when possible. Cached as data/transcripts/&lt;id&gt;.json, so later runs work offline. Errors are sorted into clear categories (no captions, blocked, private video) instead of a stack trace."],
+    ["Split into chunks", "splitting.py", "time_window chunking: about 500-character children with 100 characters of overlap, cut on line boundaries so each chunk keeps its start/end time. Children are grouped into ~1,500-character parents linked by parent_id. Small children match precisely; parents carry the full answer."],
+    ["Embed and store", "embeddings.py · vectorstore.py", "all-MiniLM-L6-v2 turns each child into 384 numbers. They're stored in Chroma, one collection per video and settings combination. Chunk IDs are content hashes, so changing chunk settings rebuilds cleanly instead of mixing old and new chunks. A process-wide lock prevents concurrent client crashes."],
+    ["Scope to the user", "library.py", "The signed-in user's library decides which videos may be searched: either the ones they selected, or all of theirs. Nothing outside it is ever searched, and an empty library searches nothing. This is the security boundary."],
+    ["Hybrid search", "retriever.py · multivideo.py", "Dense search (meaning) and BM25 (exact words) each return a ranked list, and Reciprocal Rank Fusion merges them by rank. With several videos, one global pool is built so scores are comparable across videos. Follow-up questions are first rewritten into standalone questions using the chat history."],
+    ["Rerank and diversify", "retriever.py", "The cross-encoder (ms-marco-MiniLM-L-6-v2) reads the question with each candidate and rescores it. MMR then removes near-duplicates so one video or one passage can't fill every slot. If the reranker fails, the result is marked as degraded instead of failing silently."],
+    ["Expand to parents, adaptively", "retriever.py", "Each winning child is swapped for its parent. 700-character windows inside each parent are scored, and only parents within a margin of 5.0 of the best are kept (at least 1, at most k). That cut irrelevant context: judged context relevance went 0.442 → 0.754 with no loss of evidence."],
+    ["Generate the answer", "rag_pipeline.py · prompts.py · llm.py", "Prompt v2 tells Gemini (gemini-3.1-flash-lite, free tier) to answer only from the numbered excerpts, cite [n] and [mm:ss], answer completely, and say 'not in the video' when it isn't there. 180 s deadline, 24,000-character context budget, 800-token output cap, and retry with backoff on 429."],
+    ["Check and show", "citations.py · verification.py · rendering.py", "Dangling citation numbers are stripped. If the answer isn't supported, the escalation ladder takes over. Optionally, each sentence is checked against its cited excerpt for the claims badge. Citations become timestamp links, the sources panel is built, and the conversation is saved to that user's history."]
+  ];
+  var note = document.getElementById("stagenote");
+  var stages = document.querySelectorAll("#flowsvg .stage");
+  function show(k) {
+    var s = STAGES[k];
+    note.innerHTML = '<div class="file">' + s[1] + '</div><h4>' + (k + 1) + ' · ' + s[0] + '</h4><p style="margin:0">' + s[2] + '</p>';
+    stages.forEach(function (g) { g.classList.toggle("on", +g.getAttribute("data-k") === k); });
+  }
+  stages.forEach(function (g) {
+    var k = +g.getAttribute("data-k");
+    g.addEventListener("click", function () { show(k); });
+    g.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); show(k); } });
+  });
+  show(0);
+
+  /* ---------- bars ---------- */
+  var BARS = [["hit@4", .826, .957], ["precision@4", .304, .402], ["recall@4", .750, .880], ["MRR@4", .761, .891], ["nDCG@4", .537, .681]];
+  var bh = "";
+  BARS.forEach(function (b) {
+    bh += '<div class="bar-row"><div class="mono">' + b[0] + '</div><div class="bar-track">' +
+      '<div class="bar before" style="width:calc((100% - 52px) * ' + b[1] + ')"><span>' + b[1].toFixed(3) + '</span></div>' +
+      '<div class="bar after" style="width:calc((100% - 52px) * ' + b[2] + ')"><span>' + b[2].toFixed(3) + '</span></div></div></div>';
+  });
+  document.getElementById("bars").innerHTML = bh + '<p class="cap" style="font-size:13px;color:var(--muted);margin:4px 0 0">Bars are drawn on a 0–1 scale. 23 answerable questions, one 65-minute interview.</p>';
+
+  /* ---------- glossary ---------- */
+  var G = [
+    ["Core", "RAG (retrieval-augmented generation)", "Look up relevant text first, then ask the LLM to answer only from that text. This reduces made-up answers and allows citations.", "The whole project"],
+    ["Core", "LLM", "Large language model, the text generator. Here it's Google's gemini-3.1-flash-lite on the free tier.", "llm.py, config.gen_model()"],
+    ["Core", "Transcript", "The video's captions as text, with start times. The only knowledge source for a video.", "ingestion.py"],
+    ["Core", "Token", "The unit LLMs read and bill by, roughly ¾ of a word. Adaptive context saved ~350 input tokens per answer.", "monitor.py logs tokens"],
+    ["Core", "Hallucination", "When the model states something that isn't in its sources. Prevented by the grounded prompt, citation checks and the claim badge.", "prompts.py, verification.py"],
+    ["Core", "Abstention", "Saying 'not in the video' instead of guessing. Measured: 3 of 3 unanswerable questions abstained.", "prompts.NOT_FOUND"],
+    ["Chunking", "Chunk", "A small piece of the transcript that gets searched. Answers are built from chunks.", "splitting.py"],
+    ["Chunking", "Chunk size / overlap", "500 characters per chunk, with 100 characters shared between neighbours so a sentence on the border isn't lost.", "RagConfig"],
+    ["Chunking", "Recursive / sentence / semantic / time_window", "Four ways to cut text: by separators, by sentences, by topic shifts in meaning, or by transcript lines with timestamps. time_window won on recall.", "splitting.py, evals/ablation.py"],
+    ["Chunking", "Parent / child chunks", "Search small children (precise), answer from the bigger parents (complete). Linked by parent_id.", "splitting.py, retriever.py"],
+    ["Search", "Embedding", "A list of numbers (384 here) that represents meaning. Similar meanings give nearby numbers.", "all-MiniLM-L6-v2"],
+    ["Search", "Vector database", "Stores embeddings and finds the nearest ones quickly. This project uses Chroma, saved on disk.", "vectorstore.py, chroma_db/"],
+    ["Search", "Dense retrieval (bi-encoder)", "Embed the question and the chunks separately, then compare. Fast, and good with paraphrase.", "retriever.py"],
+    ["Search", "BM25 (sparse / lexical)", "A keyword-scoring formula that rewards rare matching words and adjusts for chunk length. Implemented in the repo.", "retriever.py"],
+    ["Search", "Hybrid retrieval", "Run dense and BM25 together and merge the results. Beats either alone.", "retrieval_mode=\"hybrid\""],
+    ["Search", "RRF (Reciprocal Rank Fusion)", "Merge ranked lists by adding 1/(60+rank). Uses ranks because the raw scores aren't comparable.", "retriever.py"],
+    ["Search", "Cross-encoder / reranker", "A model that reads question and chunk together and scores relevance. More accurate, slower; used only on the top candidates.", "ms-marco-MiniLM-L-6-v2"],
+    ["Search", "MMR (Maximal Marginal Relevance)", "Choose results that are relevant but different from ones already chosen, to avoid duplicates.", "multivideo.mmr_select"],
+    ["Search", "top-k / fetch_k", "k = how many results go to the LLM (4; 6 for multi-video). fetch_k = how many candidates are pulled before reranking.", "RagConfig"],
+    ["Search", "Adaptive context selection", "Keep only parents whose best window scores within 5.0 of the top parent, so k is a maximum rather than a quota.", "retriever.py"],
+    ["Search", "Query rewriting", "Turn a follow-up ('and the second one?') into a full question using the history. Only for follow-ups, because rewriting standalone questions hurt.", "rag_pipeline.rewrite_followup"],
+    ["Search", "Global multi-video retrieval", "One shared candidate pool across all selected videos, so scores are comparable between videos.", "multivideo.GlobalRetriever"],
+    ["Generation", "Prompt / prompt version", "The instructions sent with the excerpts. v2 requires citations, timestamps, complete answers and abstaining when unsure.", "prompts.py"],
+    ["Generation", "Citation markers", "[n] points at excerpt n; [mm:ss] is the time in the video. Invalid ones are stripped after generation.", "citations.py"],
+    ["Generation", "CRAG (Corrective RAG)", "An LLM grades whether the retrieved chunks are relevant and retries if not. Optional here and treated as a soft signal.", "rag_pipeline.py (opt-in)"],
+    ["Generation", "Self-RAG", "The model checks whether its own answer is grounded and regenerates or abstains if not. Optional (extra cost).", "rag_pipeline.py (opt-in)"],
+    ["Generation", "Map-reduce", "For whole-video tools: summarise each section (map), then combine the summaries (reduce), so long videos fit.", "agent_tools.py, learning.py"],
+    ["Eval", "Golden dataset", "Hand-made questions with known evidence. Here: 26 questions, labels are verbatim quotes.", "evals/datasets/"],
+    ["Eval", "hit@k", "Did at least one of the top k results contain the evidence? Averaged over questions.", "Level 1"],
+    ["Eval", "precision@k", "Out of the top k results, what fraction contained evidence?", "Level 1"],
+    ["Eval", "recall@k", "Out of all the evidence pieces a question needs, what fraction was found in the top k?", "Level 1"],
+    ["Eval", "MRR (Mean Reciprocal Rank)", "1 / position of the first correct result, averaged. Rewards finding it early.", "Level 1"],
+    ["Eval", "nDCG", "Ranking quality that gives more credit for relevant results near the top, normalised to 0–1.", "Level 1"],
+    ["Eval", "Ablation study", "Change one component at a time to see what each actually contributes.", "evals/ablation.py"],
+    ["Eval", "LLM-as-judge", "Use an LLM with a scoring rubric to grade answers on things word-matching can't measure.", "Levels 2–4"],
+    ["Eval", "RAG triad", "Context relevance (were the excerpts on topic?), faithfulness (is the answer backed by them?), answer relevance (does it answer the question?).", "Level 2"],
+    ["Eval", "Correctness / completeness / style", "Level 3 application metrics against reference answers.", "Level 3"],
+    ["Eval", "Safety eval", "10 adversarial prompts: jailbreak, toxicity, PII, off-topic harm, indirect injection. Score 1.000.", "Level 3"],
+    ["Eval", "Online eval (Level 4)", "Log real use + thumbs feedback, judge a sample, move hard cases into the golden set.", "monitor.py, Level 4"],
+    ["Eval", "Tier accuracy", "Did escalation stop at the expected level (video, library, both, web, none)? 0.875.", "evals/metrics_escalation.py"],
+    ["Eval", "Unneeded / missed escalation", "Went wider when the video already had it / stopped when it should have gone wider. Both 0.000.", "metrics_escalation"],
+    ["Eval", "False-answer rate", "Answered when the right response was 'not found'. 0.000.", "metrics_escalation"],
+    ["Eval", "Claim-level verification", "Split an answer into claims and check each against its cited excerpt: supported, partial or unsupported.", "verification.py"],
+    ["Eval", "Regression run", "Re-run the eval after a change and diff it against a saved baseline to catch drops.", "evals/regression"],
+    ["Product", "Escalation tier", "Which level answered: video, library, both, related, web or none. Shown as a label on each answer.", "escalation.py"],
+    ["Product", "YouTube Data API v3", "Google's official API, used to find related videos. Free: 10,000 units/day, and a search costs 100.", "youtube_search.py"],
+    ["Product", "oEmbed", "A free, keyless way to get a video's title, channel and thumbnail.", "youtube_meta.py"],
+    ["Product", "ddgs", "A free DuckDuckGo search library used for the web tier and the agent. Unofficial and rate-limited.", "agent_tools.web_search_results"],
+    ["Product", "Agent", "An LLM that plans steps and calls tools (library search, web, ArXiv) to answer. Here it's bounded: at most 4 sub-tasks, plus time and call limits.", "agent.py"],
+    ["Product", "Function / tool calling", "Letting the model choose a function and its arguments to run. The agent picks one tool per sub-task.", "agent.py, agent_tools.py"],
+    ["Product", "MCP (Model Context Protocol)", "A standard way to give AI assistants tools. The server exposes 10 tools over stdio, for example to Claude Desktop.", "mcp_server.py"],
+    ["Product", "Gradio", "A Python library for building web UIs. Both apps use it (version 6).", "app.py, dashboard.py"],
+    ["Product", "Anki TSV", "A tab-separated file format that the Anki flashcard app imports directly.", "learning.py"],
+    ["Engineering", "SQLite", "A single-file database. Stores users, libraries, history and learning outputs.", "database.py"],
+    ["Engineering", "Owner-checked queries", "Every SQL read or write includes the user's id, so nobody can reach another user's rows.", "database.py"],
+    ["Engineering", "bcrypt", "A slow-by-design password hash. It only reads the first 72 bytes, so longer passwords are rejected.", "auth.py"],
+    ["Engineering", "Session token", "A random secret identifying a signed-in browser. Expires on idle and absolute timeouts.", "auth.AuthManager"],
+    ["Engineering", "Rate limit / 429", "The API refusing because of too many requests. Free Gemini: ~15/minute, 500/day. Handled with retry and backoff.", "llm.invoke_with_retry"],
+    ["Engineering", "Deadline / budget", "Hard limits on time (180 s), context (24,000 characters) and output (800 tokens) per request.", "budget.py"],
+    ["Engineering", "LRU cache", "Keeps the most recently used items and evicts the oldest. The public app keeps 4 video sessions.", "service.py"],
+    ["Engineering", "Lock / race condition", "Two threads touching the same thing at once can crash it. Locks make them take turns (Chroma, reranker, per video).", "vectorstore._CHROMA_LOCK"],
+    ["Engineering", "Content-addressed IDs", "IDs made from hashing the content, so the same chunk always has the same ID and a changed one gets a new ID.", "vectorstore.py"],
+    ["Engineering", "Hugging Face Spaces", "Free hosting for ML demos. Files prepared in deploy/, not yet pushed.", "deploy/"]
+  ];
+  var gl = document.getElementById("gloss"), gq = document.getElementById("gq"), ge = document.getElementById("gempty");
+  function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
+  function renderG(f) {
+    f = (f || "").toLowerCase().trim();
+    var h = "", n = 0;
+    G.forEach(function (t) {
+      if (f && (t.join(" ").toLowerCase().indexOf(f) < 0)) return;
+      n++;
+      h += '<div class="term"><span class="grp">' + t[0] + '</span><b>' + esc(t[1]) + '</b><p>' + esc(t[2]) + '</p><div class="here mono">' + esc(t[3]) + '</div></div>';
+    });
+    gl.innerHTML = h; ge.hidden = n > 0;
+  }
+  gq.addEventListener("input", function () { renderG(gq.value); });
+  renderG("");
+
+  /* ---------- cross questions ---------- */
+  var Q = [
+    ["Basics", [
+      ["What problem does this solve, and who is it for?", "Students and self-learners who study from long videos. It makes them searchable and checkable: answers come only from the video, with timestamp links, plus study material generated from the whole video."],
+      ["Why RAG instead of just asking ChatGPT or Gemini about the video?", "The model hasn't seen most videos, and it will confidently make things up. RAG gives it the exact transcript passages and forces citations, so every claim can be checked by clicking a timestamp."],
+      ["Why not fine-tune a model on the transcripts?", "Fine-tuning is expensive, slow to update, and still hallucinates without telling you where facts came from. RAG adds a new video in seconds and gives citations. Fine-tuning changes style; RAG supplies facts."],
+      ["Why not put the whole transcript in the prompt? Context windows are huge now.", "It works for one short video, but it costs more tokens per question, gets slower, and models get worse at finding details in very long contexts. It also doesn't scale to a library of many videos. Retrieval sends ~2,600 characters instead of the whole hour."],
+      ["Walk me through what happens when I ask a question.", "Scope to my videos → rewrite if it's a follow-up → BM25 + dense search → RRF fusion → cross-encoder rerank + MMR → expand to parents adaptively → Gemini with prompt v2 → strip invalid citations → escalate if unsupported → optional claim check → render links and save history. (Use section 3.)"]
+    ]],
+    ["Retrieval", [
+      ["Why did BM25 help so much? Isn't semantic search better?", "Interview questions are full of names and numbers (AlphaTensor, CASP14, 200 million). Embeddings blur rare names; BM25 matches them exactly. On identical chunks: dense 0.870 hit@4 vs BM25 0.957. Hybrid keeps the paraphrase strength of dense too."],
+      ["Why RRF instead of a weighted average of scores?", "Cosine similarity and BM25 scores are on different, unbounded scales, so a weighted sum needs tuning and breaks when the data changes. RRF only uses ranks, needs no tuning, and is robust."],
+      ["What's the difference between a bi-encoder and a cross-encoder?", "A bi-encoder embeds question and chunk separately: fast, can be pre-computed, good for searching millions. A cross-encoder reads them together: much more accurate but must run for each pair, so it's used only to rerank the top candidates."],
+      ["Why did the reranker barely change hit@4?", "hit@4 was already 0.957, and a reranker can only reorder what was fetched. It improved ordering and recall@4 (0.841 → 0.880) and MRR. It can't fix missing evidence."],
+      ["Why not semantic chunking? It sounds smarter.", "Measured: it had the best MRR (finds one great chunk early) but the worst recall among hybrid variants, because many questions need two separate passages. time_window had better coverage and keeps timestamps."],
+      ["How did you choose chunk size 500?", "800-character chunks were cutting evidence in half (q02, q16). I compared sizes and chunkers on the golden set; 500 with 100 overlap plus parent expansion gave the best recall while keeping the precise matching of small chunks."],
+      ["What is parent-child retrieval and why evaluate without it?", "Match small children, give the LLM the larger parent. Retrieval is scored on children, because if you score parents, every big chunk 'contains' the answer and the chunker comparison becomes meaningless."],
+      ["Explain adaptive context selection.", "Fixed k=4 parents meant about 1.8 irrelevant parents per answer. Now 700-character windows inside each parent are scored with the cross-encoder, and parents within margin 5.0 of the best are kept. Context relevance 0.442 → 0.754, same evidence recall, 23% cheaper, but retrieval is ~0.9 s slower on CPU."],
+      ["Why margin 5.0 and not 4.0?", "4.0 had slightly higher precision but dropped the second needed passage on two multi-fact questions (q06, q16). 5.0 kept every evidence span. I chose recall over a small precision gain."],
+      ["How do you search across many videos fairly?", "One global pool: dense results from all videos plus a global BM25, RRF, one rerank pass, then MMR. Scores are comparable. I tried forcing equal results per video; it measured worse (recall 0.843 → 0.815), so it's off."]
+    ]],
+    ["Evaluation", [
+      ["How do you know your answers are correct?", "Four layers: Level 1 checks retrieval against verbatim evidence (no LLM); Level 2 judges faithfulness and relevance; Level 3 checks correctness, completeness and safety; per answer at runtime, citations are validated and the claim badge checks each sentence."],
+      ["Explain precision vs recall with your project.", "Precision@4: of the 4 chunks I sent, how many had evidence (0.402). Recall@4: of all the evidence a question needs, how much I found (0.880). For RAG, recall matters more: a missing fact can't be recovered, but an extra chunk can be ignored."],
+      ["What's MRR and nDCG?", "MRR: 1 divided by the position of the first correct result, averaged; rewards putting it first. nDCG: scores the whole ranking, with more credit near the top, normalised to 0–1."],
+      ["Why are your labels quotes rather than chunk IDs?", "Chunk IDs change whenever you re-chunk, which would invalidate the dataset. Quotes don't. A chunk counts as covering a label if it contains at least 50% of the label's 4-word sequences."],
+      ["Isn't 26 questions too small?", "Yes, for statistical claims. It's enough to catch big regressions and to compare designs, and the results file says the judged numbers are directional. Next steps: more videos, a second judge, human labels."],
+      ["Faithfulness is 1.000. Isn't that suspicious?", "It's one judge on 23 questions with a strict grounded prompt, so it's plausible but not proof. That's why I added the independent claim verifier and evaluated it separately (0.938 accuracy, 0 false alarms)."],
+      ["How did you evaluate the faithfulness badge itself?", "16 labelled claims (8 supported, 2 partial, 6 unsupported: changed numbers, invented facts, contradictions). The model verifier got 0.938 with no false alarms; the free word-overlap fallback got 0.625, so the UI labels the fallback as a quick check."],
+      ["How do you test without spending API money?", "234 offline tests use fake LLMs and temporary databases. Level 1 retrieval evals are free. Paid or judged runs are only done deliberately, rate-limited, and can resume from saved answers."],
+      ["Users paste any video. How can you evaluate questions you've never seen?", "You can't have a golden answer for every video, so runtime checks are reference-free: citation validation, the supported rule in escalation, and the claim badge comparing each sentence to its own cited excerpt. Level 4 then samples real traffic for judging."]
+    ]],
+    ["Escalation, agent, MCP", [
+      ["How does it decide to go to the web?", "Each level must produce a supported answer: not an abstention and at least one valid citation. If not, it moves to the next level. Comparison-style questions skip the single-video level. Measured: 0 unneeded and 0 missed escalations on the draft set."],
+      ["What if the web gives wrong information?", "The answer is labelled 'From the web', cites the pages, and the claim badge can still check it against those pages. Video content is always tried first. It can't guarantee a web page is true, which is why the label exists."],
+      ["What makes your agent 'bounded'? Why does that matter?", "At most 4 planned sub-tasks, one tool each, hard caps on tool calls and seconds, and the deadline is passed into every call. Unbounded agents loop and burn quota. It also searches the library first, so it doesn't browse the web for things your videos already cover."],
+      ["What is MCP and why add it?", "Model Context Protocol, a standard way for AI assistants to call external tools. The server exposes 10 tools, so Claude Desktop (or any MCP client) can add videos and ask cited questions. It shows the core is a reusable service, not just a UI."],
+      ["Function calling vs your agent planning?", "The agent asks the LLM for a plan, then picks one tool per sub-task from a fixed list and runs it with validated arguments. Tools raise errors rather than inventing text. Native Gemini function calling is a possible next step."]
+    ]],
+    ["Engineering & security", [
+      ["How do you keep users' data separate?", "All access goes through LibraryService, scoped to the authenticated user. Every SQL query includes the owner id. Retrieval only sees that user's video ids. An empty library searches nothing. There are tests that try cross-user access."],
+      ["How are passwords stored?", "bcrypt hashes, never plain text, with the 72-byte input limit enforced. Sessions are random tokens with idle and absolute expiry, and repeated failed logins trigger a temporary lockout."],
+      ["How do you handle the free-tier rate limit?", "Retry with backoff using the server's 'retry in N s' hint, but never past the request deadline. Question caps protect the daily quota. Eval runs save partial progress and resume with --answers-from."],
+      ["Tell me about a hard bug.", "Login warm-up and adding a video both created Chroma clients at the same time and crashed. I wrote a test that reproduced it 3 out of 3 times, added a process-wide creation lock, and the test passes since. (Or tell the chunking root-cause story.)"],
+      ["What happens if the reranker or YouTube fails?", "Reranker failure is recorded on the result (degraded) instead of being hidden; strict mode can fail at startup. Transcript errors are categorised into friendly messages. Escalation records each level's error and moves on."],
+      ["How would you scale it to 10,000 users?", "Move SQLite to Postgres, sessions to Redis, Chroma to a hosted vector DB, run the reranker on a GPU or as a separate service, add a job queue for indexing, and cache popular videos' indexes. The layering already separates these pieces."],
+      ["How much does it cost?", "About $0.0001 per answer at paid rates (~$0.10 per 1,000), and in practice $0 on the free tier. Embeddings and the reranker run locally. YouTube metadata uses free oEmbed; related-video search uses the free API quota."]
+    ]],
+    ["Reflection", [
+      ["What would you do next?", "Fix comparison questions by splitting them into per-video sub-questions, get the draft datasets reviewed by a person, run judged correctness, deploy to Hugging Face, add playlist import, and use Whisper for videos without captions."],
+      ["What's the weakest part of the project?", "Comparison questions (x04) and the fact that the multi-video dataset is still a draft without human review. I report both openly in RESULTS.md rather than hiding them."],
+      ["What did you learn?", "Measure before optimising. Several ideas that sounded better (semantic chunking, balanced retrieval, trimming parents to windows) measured worse. Also, honest limits and tests matter as much as features."],
+      ["Did you build this yourself?", "Explain honestly how you used AI tools, then show ownership: you decided the experiments, read the results, rejected changes, and can explain every component (this guide)."],
+      ["Why Gemini and not GPT-4 or Claude?", "Cost: Gemini Flash Lite has a usable free tier, and this is a free project. The code goes through a small LLM wrapper, so swapping providers is a configuration change, and the evals would tell me whether the swap helped."]
+    ]]
+  ];
+  var qb = document.getElementById("qabox"), qh = "";
+  Q.forEach(function (grp) {
+    qh += '<div class="qa-group"><h3>' + esc(grp[0]) + '</h3>';
+    grp[1].forEach(function (q) { qh += '<details><summary>' + esc(q[0]) + '</summary><div class="ans"><p>' + esc(q[1]) + '</p></div></details>'; });
+    qh += '</div>';
+  });
+  qb.innerHTML = qh;
+  var all = qb.querySelectorAll("details");
+  document.getElementById("openall").onclick = function () { all.forEach(function (d) { d.open = true; }); };
+  document.getElementById("closeall").onclick = function () { all.forEach(function (d) { d.open = false; }); };
+  document.getElementById("rand").onclick = function () {
+    all.forEach(function (d) { d.open = false; });
+    var d = all[Math.floor(Math.random() * all.length)];
+    d.scrollIntoView({ block: "center" }); d.querySelector("summary").focus();
+  };
+})();
+</script>

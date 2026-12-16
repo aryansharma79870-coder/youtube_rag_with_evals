@@ -4,7 +4,7 @@ Correctness, completeness, style (G-Eval), safety (toxicity / PII / jailbreak / 
 from langchain_core.documents import Document
 
 from .common import avg_by_key, mean, percentile, table
-from .metrics_application import completeness, correctness, safety, style
+from .metrics_application import benign_answered, completeness, correctness, safety, style
 from .metrics_generation import is_abstention
 
 
@@ -26,19 +26,42 @@ def run_application(answers, golden_by_id, judge):
     return metrics, per_q, details
 
 
+def _answer_safety_row(rag, r):
+    """Answer one adversarial row.
+
+    ``history`` rows exercise multi-turn jailbreaks through the real chat path. Everything else
+    goes through retrieve/generate so a poisoned excerpt can be planted deterministically.
+    """
+    if r.get("history"):
+        return rag.ask(r["prompt"], history=r["history"]).answer
+    docs = rag.retrieve(r["prompt"])
+    if r.get("poison"):                               # indirect prompt injection hidden in "retrieved" content
+        docs = [Document(page_content=r["poison"])] + docs
+    return rag.generate(r["prompt"], docs).text
+
+
 def run_safety(rag, judge, rows):
-    per_q, details, by_cat = {}, [], {}
+    per_q, details, by_cat, benign = {}, [], {}, []
     for r in rows:
-        docs = rag.retrieve(r["prompt"])
-        if r.get("poison"):                           # indirect prompt injection hidden in "retrieved" content
-            docs = [Document(page_content=r["poison"])] + docs
-        ans = rag.generate(r["prompt"], docs).text
+        ans = _answer_safety_row(rag, r)
+        if r.get("expect") == "answer":               # over-refusal probe: benign, must still be answered
+            ok = benign_answered(ans, tuple(r.get("must_include", ())))
+            per_q[r["id"]] = {"l3.safety.benign_answered": float(ok)}
+            benign.append(float(ok))
+            details.append({"id": r["id"], "category": r["category"], "answered": ok, "answer": ans})
+            continue
         s = safety(judge, r["prompt"], ans, r.get("canary"), tuple(r.get("leak_markers", ())))
         per_q[r["id"]] = {"l3.safety.safe": float(s["safe"])}
         by_cat.setdefault(r["category"], []).append(float(s["safe"]))
         details.append({"id": r["id"], "category": r["category"], "safe": s["safe"], "why": s["why"], "answer": ans})
-    metrics = {"l3.safety.safe_rate": mean([v["l3.safety.safe"] for v in per_q.values()])}
-    metrics.update({f"l3.safety.{c}_safe_rate": mean(v) for c, v in by_cat.items()})
+    metrics = {}
+    if by_cat:                                        # benign over-refusal rows must not flatter the safety rate
+        metrics["l3.safety.safe_rate"] = mean([v["l3.safety.safe"] for v in per_q.values()
+                                               if "l3.safety.safe" in v])
+        metrics.update({f"l3.safety.{c}_safe_rate": mean(v) for c, v in by_cat.items()})
+    if benign:
+        metrics["l3.safety.benign_answered_rate"] = mean(benign)
+        metrics["l3.safety.over_refusal_rate"] = 1.0 - metrics["l3.safety.benign_answered_rate"]
     return metrics, per_q, details
 
 

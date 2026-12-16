@@ -233,6 +233,10 @@ A reviewer should be able to say yes to at least five of these:
 - [x] Ablation table proving each retrieval component earned its place.
 - [ ] Claim-level eval, not just one faithfulness number.
 - [x] Safety eval with indirect prompt injection inside transcripts.
+- [~] Safety set beyond prompt injection: 20 cases now, but only the original 10 are judged.
+  *(Added over-refusal probes, multi-turn jailbreaks, encoding tricks and PII-in-context plants;
+  their deterministic checks are unit-tested offline, the judge verdicts are pending quota. Still
+  no runtime guardrail - this measures disposition, it does not enforce it.)*
 - [~] Online feedback loop that grows the golden set. *(Thumbs feedback is now wired in both apps
   and logged with RAG_LOG=1; harvesting into the golden set is still manual.)*
 - [x] Cost/latency budget enforced per answer (request deadline + context/output caps).

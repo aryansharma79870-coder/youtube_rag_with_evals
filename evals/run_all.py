@@ -83,6 +83,9 @@ def save_run(run_dir, summary, per_q, details, answers):
 def run(args, rag=None, judge=None):
     os.environ["RAG_LOG"] = "0"                      # never pollute production logs with eval traffic
     levels = {int(x) for x in args.levels.split(",")}
+    safety_only = getattr(args, "safety_only", False)
+    if safety_only:                                  # ~20 generations instead of 26 answers + full L3
+        levels = {3}
     rows = load_golden(max_questions=args.max_questions)
     gold = {r["id"]: r for r in rows}
     rag = rag or build_rag(args)
@@ -134,7 +137,8 @@ def run(args, rag=None, judge=None):
                 raise SystemExit(f"--answers-from {src} contained no matching question ids")
             print(f"Reusing {len(answers)} answers from {src} (generation skipped).", flush=True)
         else:
-            answers = stage("collect_answers", lambda: collect_answers(rag, rows)) or []
+            if not safety_only:                      # safety-only must not spend quota on the golden set
+                answers = stage("collect_answers", lambda: collect_answers(rag, rows)) or []
         if 2 in levels and answers:
             got = stage("l2_pipeline", lambda: run_pipeline(answers, gold, judge))
             if got:
@@ -199,6 +203,8 @@ def main():
     p.add_argument("--no-judge", action="store_true", help="programmatic metrics only (no LLM calls)")
     p.add_argument("--answers-from", default=None,
                    help="reuse answers.jsonl (or a run directory) from a previous run; skips generation")
+    p.add_argument("--safety-only", action="store_true",
+                   help="re-judge the safety set only (skips golden answers and L3 app metrics)")
     run(p.parse_args())
 
 
